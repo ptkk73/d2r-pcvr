@@ -11,7 +11,7 @@ using Microsoft::WRL::ComPtr;
 static void Check(HRESULT hr,const char* what){if(FAILED(hr)){std::fprintf(stderr,"%s: %08lx\n",what,(unsigned long)hr);throw std::runtime_error(what);}}
 static float Half(uint16_t x){const int e=(x>>10)&31,m=x&1023;return (x&0x8000?-1.f:1.f)*std::ldexp(e?1.f+m/1024.f:m/1024.f,e?e-15:-14);}
 int main(int argc,char** argv){try {
-    bool ground=false;bool blackBackground=false,typeless=false,squareMap=false,portrait=false,undim=false,seeThrough=false;
+    bool ground=false;bool blackBackground=false,typeless=false,squareMap=false,portrait=false,undim=false,seeThrough=false,tooltip=false;
     float back=1;   // --see-through <percent>: the floating map's backing, 0 see-through to 100 solid
     float frameShown=1;   // --frame <percent>: the floating map's frame, 0 hidden (not pointed at) to 100 shown (pointed at)
     for(int i=1;i<argc;++i) {if(!std::strcmp(argv[i],"--typeless"))typeless=true;
@@ -20,6 +20,7 @@ int main(int argc,char** argv){try {
         else if(!std::strcmp(argv[i],"--ground-map")){ground=true;squareMap=seeThrough=true;}
         else if(!std::strcmp(argv[i],"--frame")&&i+1<argc)frameShown=float(std::atof(argv[++i]))/100;
         else if(!std::strcmp(argv[i],"--undim"))undim=true;
+        else if(!std::strcmp(argv[i],"--tooltip")){undim=true;tooltip=true;}
         else if(!std::strcmp(argv[i],"--portrait"))portrait=true;else blackBackground=true;}
     ComPtr<ID3D12Device> device;Check(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device");
     framevr::UiBlit blit;if(!blit.Initialize(device.Get(),+[](const char* s){std::puts(s);}))return 1;
@@ -67,7 +68,15 @@ int main(int argc,char** argv){try {
     const float undimmed[8][4]={{0,0,0,0},{1,.21404114f,.05087609f,1},{.10702057f,.02543804f,0,.5f},{0,0,0,0},
         {0,0,0,0},{.16053085f,0,.03815707f,.75f},{0,0,0,0},{0,0,0,0}};
     if(undim){std::memcpy(pixels,dimmed,sizeof pixels);std::memcpy(expected,undimmed,sizeof expected);}
-    const int32_t band[4]={0,0,int32_t(sourceWidth),int32_t(sourceHeight)};
+    if(tooltip) {
+        // The native dim extends BELOW the menu band too (confirmed in VR).
+        // Remove it there; preserve an opaque tooltip backing and glyphs
+        // drawn over it. The band selects backdrop samples, not its extent.
+        const uint16_t overflow[4][4]={{0,0,0,0x3800},{0,0,0,0},{0x3400,0x3000,0,0x3400},{0x3c00,0x3c00,0x3c00,0}};
+        const float result[4][4]={{0,0,0,0},{0,0,0,1},{.10702057f,.02543804f,0,.5f},{1,1,1,1}};
+        std::memcpy(pixels+4,overflow,sizeof overflow);std::memcpy(expected+4,result,sizeof result);
+    }
+    const int32_t band[4]={0,0,int32_t(sourceWidth),tooltip?1:int32_t(sourceHeight)};
     void* data=nullptr;D3D12_RANGE empty{0,0};Check(upload->Map(0,&empty,&data),"map upload");
     for(UINT y=0;y<sourceHeight;++y)std::memcpy(static_cast<char*>(data)+y*footprint.Footprint.RowPitch,pixels[y*sourceWidth],sourceWidth*8);
     upload->Unmap(0,nullptr);

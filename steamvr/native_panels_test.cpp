@@ -1,6 +1,7 @@
 #include "native_panels.h"
 #include "npc_dialogue.h"
 #include "panel_input_mode.h"
+#include "tooltip_bounds.h"
 #include "menu_controls.h"
 #include "quick_cast.h"
 #include "journal.h"
@@ -129,17 +130,11 @@ int main(){
     Check(panels::CursorBoundsCaller(0x7f4b2)&&panels::CursorBoundsCaller(0x14fb2a),
         "native height and tail-called width clamp use full-source bounds");
     {
+        Check(framevr::tooltip::Lift({598,618,632,316},{598,934,0,0},864)==78,"observed skill tooltip lifts fully inside menu with margin");
+        Check(framevr::tooltip::Lift({598,100,632,316},{0,0,0,0},864)==0,"tooltip that fits stays in place");
+        Check(framevr::tooltip::Lift({598,500,632,200},{598,700,632,300},864)==144,"synergy block moves with main description");
+        Check(framevr::tooltip::Lift({598,100,632,1000},{0,0,0,0},864)==92,"oversize tooltip keeps its top on canvas");
         Check(!panels::MonsterClipCaller(0x846239),"ordinary UI keeps its widescreen bounds");
-        Check(panels::LeatherClipCaller(0x846239,true),"handheld tooltip draw uses the full captured canvas");
-        Check(!panels::LeatherClipCaller(0x846239,false),"closed or room menu retains original drawing bounds");
-        for(auto caller:panels::UiCanvasReturns)
-            if(caller!=0x846239)Check(!panels::LeatherClipCaller(caller,true),"tooltip overflow never changes menu layout or font scaling");
-        // Reported 1536-square source: a lower skill tooltip extends past the
-        // 864-high menu band. Its synergies must survive native clipping.
-        const int tooltipTop=780,tooltipHeight=420;
-        const int drawHeight=panels::LeatherClipCaller(0x846239,true)?1536:864;
-        Check(std::min(tooltipTop+tooltipHeight,drawHeight)-tooltipTop==tooltipHeight,
-              "lower skill tooltip and synergy lines survive the band boundary");
         {
             panels::MonsterPlateScope desktop(false);
             Check(!panels::MonsterClipCaller(0x846239),"desktop monster drawing remains native");

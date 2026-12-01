@@ -12,6 +12,8 @@
 #include "logging.h"
 #include "settings_menu.h"
 #include "journal_ui.h"
+#include "memory.h"
+#include "../steamvr/tooltip_bounds.h"
 #include "MinHook.h"
 
 namespace panelinput {
@@ -34,8 +36,7 @@ uint64_t OnCanvasSize(){
     const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
     const auto native=originalCanvasSize();
     if(framevr::panels::CursorBoundsCaller(caller-canvasImageBase)||
-       framevr::panels::MonsterClipCaller(caller-canvasImageBase)||
-       framevr::panels::LeatherClipCaller(caller-canvasImageBase,gamestate::LeatherMenuOpen()))return framevr::resolution::CursorSize(native);
+       framevr::panels::MonsterClipCaller(caller-canvasImageBase))return framevr::resolution::CursorSize(native);
     return framevr::panels::UiCanvasCaller(caller-canvasImageBase)?framevr::resolution::UiSize(native):native;
 }
 void InstallCanvasSize() {
@@ -137,7 +138,33 @@ int OnKey(int key) {
     return framevr::panels::ItemCompareKey(ItemHoverActive(),caller==tooltipCompareReturn,key,
         [](int k){return originalKey(k);});
 }
+using DrawTooltip=void(*)(void*);
+DrawTooltip originalDrawTooltip=nullptr;
+void OnDrawTooltip(void* record) {
+    const auto size=framevr::resolution::UiSize(0);
+    if(!size||!gamestate::LeatherMenuOpen()){originalDrawTooltip(record);return;}
+    // TooltipsPanel submits a synchronous 0x2e8-byte draw record. The two
+    // rectangles at +60/+70 drive BOTH native backgrounds and text draws.
+    alignas(16) unsigned char copy[0x2e8];
+    if(!framevr::ReadMemory(copy,record,sizeof copy)){originalDrawTooltip(record);return;}
+    framevr::tooltip::Rect main{},extra{};
+    std::memcpy(&main,copy+0x60,sizeof main);std::memcpy(&extra,copy+0x70,sizeof extra);
+    const int lift=framevr::tooltip::Lift(main,extra,int(size>>32));
+    if(!lift){originalDrawTooltip(record);return;}
+    main.y-=lift;if(extra.w>0&&extra.h>0)extra.y-=lift;
+    std::memcpy(copy+0x60,&main,sizeof main);std::memcpy(copy+0x70,&extra,sizeof extra);
+    originalDrawTooltip(copy); // original record, text and ownership stay untouched
+}
+void InstallTooltipBounds() {
+    if(originalDrawTooltip)return;
+    constexpr uint8_t entry[]={0x40,0x56,0x48,0x81,0xec,0x10,0x01,0,0};
+    constexpr uint8_t rects[]={0x44,0x8b,0x4e,0x6c,0x44,0x8b,0x46,0x68,0x8b,0x56,0x64,0x44,0x03,0xca,0x8b,0x4e,0x60};
+    if(!d2rsig::Check(0x8da9d2,rects,sizeof rects))return;
+    if(d2rsig::Hook(0x8da7e0,entry,sizeof entry,reinterpret_cast<void*>(&OnDrawTooltip),reinterpret_cast<void**>(&originalDrawTooltip)))
+        framevr::logging::Write("Frame tooltips: native text and background kept together inside handheld menu bounds");
+}
 void InstallTooltips() {
+    InstallTooltipBounds();
     if(tooltipsReady.load())return;
     // Optional feature: unsupported tooltip code must not disable laser input.
     if(!d2rsig::Check(TooltipDelayRva,TooltipDelaySig,sizeof TooltipDelaySig)||
