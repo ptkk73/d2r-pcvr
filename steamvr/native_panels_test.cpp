@@ -130,6 +130,16 @@ int main(){
         "native height and tail-called width clamp use full-source bounds");
     {
         Check(!panels::MonsterClipCaller(0x846239),"ordinary UI keeps its widescreen bounds");
+        Check(panels::LeatherClipCaller(0x846239,true),"handheld tooltip draw uses the full captured canvas");
+        Check(!panels::LeatherClipCaller(0x846239,false),"closed or room menu retains original drawing bounds");
+        for(auto caller:panels::UiCanvasReturns)
+            if(caller!=0x846239)Check(!panels::LeatherClipCaller(caller,true),"tooltip overflow never changes menu layout or font scaling");
+        // Reported 1536-square source: a lower skill tooltip extends past the
+        // 864-high menu band. Its synergies must survive native clipping.
+        const int tooltipTop=780,tooltipHeight=420;
+        const int drawHeight=panels::LeatherClipCaller(0x846239,true)?1536:864;
+        Check(std::min(tooltipTop+tooltipHeight,drawHeight)-tooltipTop==tooltipHeight,
+              "lower skill tooltip and synergy lines survive the band boundary");
         {
             panels::MonsterPlateScope desktop(false);
             Check(!panels::MonsterClipCaller(0x846239),"desktop monster drawing remains native");

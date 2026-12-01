@@ -19,6 +19,13 @@ struct MonsterPlateScope {
 inline bool MonsterClipCaller(uintptr_t rva) {
     return monsterPlateDrawing&&rva==0x846239;
 }
+// The handheld menu is laid out in the upper 16:9 band, but its tooltip
+// can extend below it (leather::WithFoot displays the rest of the texture).
+// 79edd0 clips drawing through this query before the XR copy is made.
+// Expand only drawing bounds, never the root layout or cursor transforms.
+inline bool LeatherClipCaller(uintptr_t rva,bool leatherMenu) {
+    return leatherMenu&&rva==0x846239;
+}
 // Audited native UI root, layout-global and cursor-scale consumers. The same
 // engine size query serves movies and other render paths; leave those alone.
 inline constexpr uintptr_t UiCanvasReturns[]={0x843ed5,0x844195,0x8453a9,0x846239,
