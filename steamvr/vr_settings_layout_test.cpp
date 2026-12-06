@@ -135,6 +135,11 @@ static const GoldenRow Golden[]={
     {"loot.beams_weapons",View::Labels,1,content::RowKind::Toggle,"Weapons",0,0},
     {"loot.beams_helms",View::Labels,1,content::RowKind::Toggle,"Helms",0,0},
     {"loot.beams_shields",View::Labels,1,content::RowKind::Toggle,"Shields",0,0},
+    {"loot.beams_normal",View::Labels,1,content::RowKind::Toggle,"Normal",0,0},
+    {"loot.beams_exceptional",View::Labels,1,content::RowKind::Toggle,"Exceptional",0,0},
+    {"loot.beams_elite",View::Labels,1,content::RowKind::Toggle,"Elite",0,0},
+    {"loot.beams_popular",View::Labels,1,content::RowKind::Toggle,"Sought-after bases",0,0},
+    {"loot.beams_class",View::Labels,1,content::RowKind::Toggle,"My class gear",0,0},
     {"gameplay.target_outline_pct",View::Outlines,0,content::RowKind::Slider,"Monster outline",0,1},
     {"gameplay.aim_highlights",View::Outlines,0,content::RowKind::Choice,"Outlines shown",2,0},
     {"gameplay.highlight_left_hue",View::Outlines,0,content::RowKind::Swatch,"Left hand outline color",0,1},
@@ -282,7 +287,7 @@ int main(int argc,char** argv){
     }
     // ---- the map: no row lost, none left to More, the names and the owner's pairs ----
     {
-        Check(tables.rowCount==145,"existing settings plus ten optional loot beam controls");
+        Check(tables.rowCount==150,"existing settings plus expanded loot beam controls");
         for(size_t i=0;i<tables.rowCount;++i)Check(!tables.rows[i].fallback&&tables.rows[i].page!=View::More,std::string("every setting has its page: ")+tables.rows[i].label);
         Check(content::Menu().report.empty(),"the tidy report is empty");
         struct Want {content::Group group;const char* name;std::vector<const char*> pages;};
@@ -314,10 +319,22 @@ int main(int argc,char** argv){
         Check(readouts==2&&L::HasReadout(View::Performance)&&L::HasReadout(View::Frames),"the frame times on Performance and Frames, nowhere else");
     }
     for(Key head:{LootBeamMagicBrightness,LootBeamBaseBrightness}){
-        Check(L::FilterOf(head).count==4,"four independent switches per new filter");
+        Check(L::FilterOf(head).count==(head==LootBeamBaseBrightness?7:4),"four independent switches per new filter");
         Model m;m.Open(Ready());m.view=View::Labels;m.popoverKey=head;m.popoverAt=0;
         L::LayoutInput in;in.nowMs=1000;CheckLayout(L::Build(m,{},in),"new loot filter card");
         for(int i=1;i<=4;++i)Check(m.Get()[int(head)+i]==0,"new filters default off");
+    }
+    {
+        Model m;m.Open(Ready());m.view=View::Labels;const auto before=m.Get();
+        L::LayoutInput in;in.nowMs=1000;auto page=L::Build(m,{},in);
+        bool question=false;for(const auto& e:page.elements)if(e.text=="?"&&e.hit==Hit{Kind::Popover,LootBeamPopular})question=true;
+        Check(question,"sought-after bases has an explicit question-mark button");
+        L::Press(m,{Kind::Popover,LootBeamPopular},1000);in.nowMs=1400;
+        const auto shown=L::Build(m,{},in);CheckLayout(shown,"sought-after base list");
+        const auto* body=FindRole(shown,L::Role::PopoverHint);Check(body!=nullptr,"base list body visible");
+        if(body){for(const auto& base:framevr::lootbeams::PopularBases)Check(body->text.find(base.name)!=std::string::npos,std::string("help lists ")+base.name);
+            for(const char* rule:{"ALL four elements","Zero sockets","ethereal","No inferior","Independent"})Check(body->text.find(rule)!=std::string::npos,rule);}
+        L::Press(m,{Kind::PopoverClose},1500);Check(m.popoverKey<0&&m.Get()==before,"help closes without changing any filters");
     }
     // ---- golden: the merged rows equal the table they replaced ----
     {

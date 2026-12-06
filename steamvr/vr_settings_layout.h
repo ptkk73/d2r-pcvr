@@ -33,6 +33,7 @@
 //   ChangeLine an old -> new line on the card (Warn: a comfort line)
 //   CardTitle Changed: not applied; Locked: locked; Selected: your setting (custom)
 #include "vr_settings_help.h"
+#include "loot_beams.h"
 #include "vr_settings_content.h"
 #include "vr_settings_hooks.h"
 #include <algorithm>
@@ -387,7 +388,7 @@ inline bool KeyVisible(Key key,const Values& values,const Context& context,const
 // A Filter row's card (content::RowKind::Filter, Loot beams): the inFilter rows after it,
 // in content order. The row's own setting is its slider, not in the card. Not a Filter row: none.
 struct FilterSwitches {
-    std::array<const content::ContentRow*,6> rows{};
+    std::array<const content::ContentRow*,8> rows{};
     int count=0;
     bool Has(int key)const{for(int i=0;i<count;++i)if(int(rows[size_t(i)]->key)==key)return true;return false;}
 };
@@ -417,7 +418,12 @@ inline const char* SwitchWord(const content::ContentRow& r){return r.label;}
 // Runes"), or "Off: none" when every one is Off.
 inline std::string FilterSummary(Key head,const Values& values,const Tables& t=ContentTables()){
     const FilterSwitches f=FilterOf(head,t);std::string s;
-    if(head==LootBeamMagicBrightness||head==LootBeamBaseBrightness){
+    if(head==LootBeamBaseBrightness){
+        int types=0,tiers=0;for(int i=0;i<4;++i)types+=values[LootBeamArmor+i]>.5f;
+        for(int i=0;i<3;++i)tiers+=values[LootBeamNormal+i]>.5f;
+        return !types||!tiers?"Off: none":std::to_string(types)+" types / "+std::to_string(tiers)+" tiers";
+    }
+    if(head==LootBeamMagicBrightness){
         int on=0;const char* only=nullptr;
         for(int i=0;i<f.count;++i)if(values[f.rows[size_t(i)]->key]>.5f){++on;only=SwitchWord(*f.rows[size_t(i)]);}
         return on==0?"Off: none":on==1?std::string(only):on==f.count?"All four types":std::to_string(on)+" types enabled";
@@ -825,7 +831,11 @@ struct Builder {
         if(r.kind==RowKind::Toggle){
             const bool on=v>.5f&&!locked;
             left=right-ToggleW;
-            control(Role::Toggle,{left,cy,ToggleW,ctlH},{Kind::Set,k,0,on?0.f:1.f},uint16_t((live?Enabled:0)|(on?Selected:0)|(Same(v,d.defaultValue)?IsDefault:0)|(dirty?Changed:0)|(locked?Locked:0)),on?"On":"Off");
+            if(k==LootBeamPopular){
+                left-=MinTarget+PairGap;
+                control(Role::Button,{left,cy,MinTarget,ctlH},{Kind::Popover,k},live?Enabled:0,"?");
+            }
+            control(Role::Toggle,{right-ToggleW,cy,ToggleW,ctlH},{Kind::Set,k,0,on?0.f:1.f},uint16_t((live?Enabled:0)|(on?Selected:0)|(Same(v,d.defaultValue)?IsDefault:0)|(dirty?Changed:0)|(locked?Locked:0)),on?"On":"Off");
         }else if(chips){
             const auto options=OptionsOf(r,v,c);
             std::vector<int> widths;for(const auto& o:options)widths.push_back(std::max(ChipMin,int(std::ceil(W(o.label,draw::TextStyle::Value)))+ChipPad));
@@ -1562,6 +1572,7 @@ struct Builder {
     void Popover(){
         const Key k=Key(m.popoverKey);const auto* r=t.Row(k);
         if(!r||out.popoverRow.w<=0)return;
+        if(k==LootBeamPopular){PopularBasesPopover();return;}
         if(r->kind==content::RowKind::Swatch){ColorPopover(*r);return;}
         if(r->kind==content::RowKind::Filter){FilterPopover(*r);return;}
         const float v=m.Get()[k];const auto& d=Definitions[k];
@@ -1613,28 +1624,45 @@ struct Builder {
     // On / Off pill at the right; the whole line is the pill's hit box. A press flips that
     // switch and the card stays open, so several can change; an outside press or Close
     // closes it (Press). Every line's help is the Filter row's own card.
+    void PopularBasesPopover(){
+        constexpr int h=560;
+        const Rect card{ContentX,PopoverTop(h),ContentW,h};out.popover=card;
+        const Key k=LootBeamPopular;
+        Add(Role::PopoverDim,PanelInner,{Kind::PopoverClose},k,Enabled);
+        Add(Role::Popover,card,{Kind::Card},k,Enabled);
+        Add(Role::PopoverTitle,{card.x+PopPad,card.y+PopPad,card.w-2*PopPad-120,44},{},k,0,"Sought-after white bases");
+        Add(Role::PopoverOption,{card.x+card.w-PopPad-112,card.y+PopPad,112,64},{Kind::PopoverClose},k,Enabled,"Close");
+        std::string text="Included bases:\n";
+        for(const auto& base:lootbeams::PopularBases){if(text.back()!='\n')text+=", ";text+=base.name;}
+        text+=".\n\nAlso: every Paladin shield with positive resistance to ALL four elements."
+              "\n\nZero sockets only. Normal or superior quality; ethereal also qualifies. No inferior, magic, rare, set, unique or runeword items."
+              "\n\nIndependent of socketed-base type/tier filters. No skill-bonus or enhanced-defense/damage requirement.";
+        Add(Role::PopoverHint,{card.x+24,card.y+88,card.w-48,card.h-112},{},k,0,text);
+    }
     void FilterPopover(const content::ContentRow& r){
         const Key k=r.key;const FilterSwitches f=FilterOf(k,t);const int n=f.count;
         if(n<1)return;
+        const int columns=n>6?2:1,rows=(n+columns-1)/columns;
         int cellP=PopCell,titleH=PopTitleH,hintH=PopHintH;
-        auto heightFor=[&]{return PopPad*2+titleH+n*cellP+hintH;};
+        auto heightFor=[&]{return PopPad*2+titleH+rows*cellP+hintH;};
         if(!PopoverFits(heightFor()))titleH=0;
         if(!PopoverFits(heightFor())){cellP=PopCellMin;hintH=PopHintCompact;}
         const int controlW=180;
         float widest=0;for(int i=0;i<n;++i)widest=std::max(widest,W(SwitchWord(*f.rows[size_t(i)]),draw::TextStyle::Label));
-        const int w=std::clamp(int(std::ceil(widest))+controlW+3*PopPad+48,PopMinW,ContentW),h=heightFor();
+        const int w=std::clamp(columns*(int(std::ceil(widest))+controlW+PopPad+48)+2*PopPad,PopMinW,ContentW),h=heightFor();
         const Rect card{ContentRight-w,PopoverTop(h),w,h};
         out.popover=card;
         Add(Role::PopoverDim,PanelInner,{Kind::PopoverClose},k,Enabled);
         Add(Role::Popover,card,{Kind::Card},k,Enabled);
         if(titleH)Add(Role::PopoverTitle,{card.x+PopPad,card.y+PopPad,card.w-2*PopPad,titleH},{},k,0,LabelOf(r,c));
+        const int colW=(card.w-2*PopPad)/columns;
         const int top=card.y+PopPad+titleH;const int drawnH=cellP-PopCellGap;
-        std::string hint="Choose each filter. Runes: Off, High, or All. Apply keeps it.";
+        std::string hint=k==LootBeamBaseBrightness?"Select item types AND tiers. Apply saves for this character.":"Choose each filter. Apply saves for this character.";
         for(int i=0;i<n;++i){
             const auto& s=*f.rows[size_t(i)];const Key key=s.key;const float v=m.Get()[key];
             const char* locked=LockReason(m,key);
             const bool on=v>.5f&&!locked,armed=in.nowMs>=m.popoverAt+Model::PopoverGuardMs&&Editable(m,key);
-            const Rect cell{card.x+PopPad,top+i*cellP,card.w-2*PopPad,cellP};
+            const Rect cell{card.x+PopPad+(i/rows)*colW,top+(i%rows)*cellP,colW,cellP};
             auto& label=Add(Role::PopoverLabel,{cell.x+12,cell.y+PopCellGap/2,cell.w-controlW-36,drawnH},{},k,uint16_t(Dirty(key)?Changed:0),SwitchWord(s));
             label.key=key;
             const bool choice=s.kind==content::RowKind::Choice;
