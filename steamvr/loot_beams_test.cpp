@@ -1,6 +1,8 @@
 #include <cassert>
+#include "loot_runewords.h"
 #include "loot_beams.h"
 #include <cassert>
+#include "loot_runewords.h"
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -14,6 +16,26 @@ constexpr uint32_t Code(const char* s) {
 }
 
 int main() {
+    {
+        using namespace framevr::lootbeams;
+        std::vector<TypeParents> parents(6);parents[2]={1,0};parents[3]={2,0};parents[4]={1,5};parents[5]={4,0};
+        RuneRecipe recipe;recipe.include[0]=1;recipe.exclude[0]=4;recipe.sockets=4;
+        const std::array recipes{recipe};
+        assert(RunewordSockets(3,parents,recipes)==16); // inherited sword/weapon family
+        assert(RunewordSockets(4,parents,recipes)==0); // excluded type, cyclic parents bounded
+        assert(RunewordSockets(0,parents,recipes)==0);
+        std::array<uint8_t,232> row{};row[68]=1;row[74]=1;
+        for(int i=0;i<6;++i){int32_t r=i<3?600+i:-1;std::memcpy(row.data()+92+i*4,&r,4);}
+        RuneRecipe decoded;assert(ReadRecipe(row,6,decoded)&&decoded.sockets==3);
+        row[68]=0;assert(!ReadRecipe(row,6,decoded));row[68]=1;row[74]=6;assert(!ReadRecipe(row,6,decoded));
+        Wanted w;w.bases=15;w.runewordOnly=true;Equipment e{Tier::Elite};
+        assert(EquipmentBeam(2,w,Kind::Shield,true,false,e,false,false)==Beam::None);
+        assert(EquipmentBeam(2,w,Kind::Shield,true,false,e,false,true)==Beam::Base);
+        w.tiers=0;w.bases=0;assert(EquipmentBeam(2,w,Kind::Shield,true,false,e,false,true)==Beam::Base);
+        assert(EquipmentBeam(2,w,Kind::Shield,true,false,e,false,false)==Beam::None);
+        w.runewordOnly=false;assert(EquipmentBeam(2,w,Kind::Shield,true,false,e,false,true)==Beam::None);
+    }
+
     {
         std::array<std::array<uint32_t,3>,2> codes{{{1,2,3},{4,5,6}}};
         auto word=[&](int f,int t,size_t o)->uint32_t {
@@ -35,9 +57,11 @@ int main() {
         assert(beam(4,true)==Beam::None&&beam(2,true,true)==Beam::None);
         assert(beam(2)==Beam::None);w.popular=true;assert(beam(2)==Beam::Base&&beam(3)==Beam::Base&&beam(1)==Beam::None);
         item.popular=false;item.paladinShield=true;assert(beam(2)==Beam::None&&beam(2,false,false,true)==Beam::Base);
-        w.popular=false;w.classGear=true;w.heroClass=2;
+        w.popular=false;w.classGear=true;w.classes=(1u<<2)|(1u<<5);w.heroClass=0;
         assert(beam(2)==Beam::Base&&beam(4)==Beam::Magic&&beam(4,false,true)==Beam::None);
-        w.heroClass=5;assert(beam(2)==Beam::None&&beam(4)==Beam::None);
+        item.classId=5;assert(beam(2)==Beam::Base&&beam(4)==Beam::Magic);
+        item.classId=1;assert(beam(2)==Beam::None&&beam(4)==Beam::None);
+        for(int cls=0;cls<8;++cls)for(int other=0;other<8;++other){w.classes=1u<<cls;item.classId=other;assert(beam(4)==(cls==other?Beam::Magic:Beam::None));}
         w.classGear=false;w.tiers=0;assert(beam(2,true)==Beam::None);
         w.tiers=7;item.tier=Tier::Unknown;assert(beam(2,true)==Beam::None);
         for(int selected=1;selected<=3;++selected)for(int tier=1;tier<=3;++tier){
