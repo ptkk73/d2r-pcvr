@@ -1202,6 +1202,11 @@ void StartMatrixWatch();   // [debug] matrix_writer, below PickHeroMatrix
 void DrawSamplerSetting(unsigned request, float seconds, const wchar_t* tasks, const wchar_t* functions);   // [debug] draw_sampler, below StartMatrixWatch
 #endif
 
+// [stereo] turns_in_menus (1): By turns keeps going while a menu that shows the world behind it is open (the stash,
+// NPC dialogue, the character and inventory panels), where it drew pairs at half the rate; 0 pairs as before.
+// Read with the settings (live).
+std::atomic<bool> g_turnsInMenus{true};
+
 void LoadSettings() {
     #ifdef D2RVR_NATIVE_OPENXR
     framevr::profile::Request(GetPrivateProfileIntW(L"debug",L"profile_capture",0,g_iniPath));
@@ -1222,6 +1227,7 @@ void LoadSettings() {
     framevr::ConfigureTurnsSharp(IniB(L"stereo",L"turns_sharp",true));
     framevr::ConfigureTurnsFill(IniB(L"stereo",L"turns_fill",true));
     framevr::ConfigureTurnsRims(IniB(L"stereo",L"turns_rims",true));
+    g_turnsInMenus.store(IniB(L"stereo",L"turns_in_menus",true));
     framevr::ConfigureEyeTracking(IniB(L"render",L"eye_tracked_foveation",false));
     framevr::ConfigureGameplay(IniB(L"gameplay",L"motion_controls",false));
     framevr::ConfigureQuiver(IniB(L"bow",L"quiver",true),IniB(L"bow",L"quiver_preview",true));
@@ -8143,8 +8149,12 @@ bool TurnsWanted() {
     if (framevr::StereoRendering() != 1) return false;
     bool moved = false, snapped = false;
     const bool seen = TurnSafe(moved, snapped);   // every frame, so a step is seen from the last one
-    if (ThirdPerson() || Overhead() || gamestate::MenuOpen() || !framevr::TurnReady()) return false;
+    // A menu open here is one with the world behind it: PairWanted draws none for the flat panel's menus.
+    const bool menu = gamestate::MenuOpen();
+    if (ThirdPerson() || Overhead() || (menu && !g_turnsInMenus.load()) || !framevr::TurnReady()) return false;
     if (!seen || snapped || (moved && !framevr::TurnDepthReady())) { g_movePairs.fetch_add(1); return false; }
+    static bool toldMenu = false;
+    if (menu && !toldMenu) { toldMenu = true; Log("vrcam: eyes by turns with a menu open ([stereo] turns_in_menus=0 draws pairs there as before)"); }
     return true;
 }
 
