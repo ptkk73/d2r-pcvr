@@ -1356,7 +1356,7 @@ struct TurnCapture {
 } turnCapture;
 std::atomic<int> turnCaptureWriting{0},turnCaptureWritten{0},turnCaptureFailed{0};
 std::atomic<bool> uiSupported{false};
-bool journalMode=false,spatialMode=false,workspacePlaced=false,opaqueMenuMode=false,upperBandMenuMode=false;
+bool journalMode=false,spatialMode=false,workspacePlaced=false,opaqueMenuMode=false,upperBandMenuMode=false,deathMenuMode=false;
 bool npcChoicesMode=false;
 UiBlit uiBlit;
 UiBlit mapBlit; // Own descriptors: native menu and map copies may share a frame.
@@ -3025,7 +3025,7 @@ panels::Size UiSurfaceSize() {
     // The campfire's menu board: the menu's lower strip only (hud's workspace band), its own width.
     if(campfirePointer.load()&&uiCrop[2]>0&&uiCrop[3]>0){const float w=campfireMenuWidth.load();return {w,w*float(uiCrop[3])/float(uiCrop[2])};}
     // The stash window is scaled on its own (SetStashScale); other native menus fit Width.
-    const float maxWidth=panels::Width*(gamestate::StashButtonsShown()?stashScale.load():1.f);
+    const float maxWidth=panels::Width*(!deathMenuMode&&gamestate::StashButtonsShown()?stashScale.load():1.f);
     return panels::Fit(uiCrop[2]>0?unsigned(uiCrop[2]):0,uiCrop[3]>0?unsigned(uiCrop[3]):0,maxWidth);
 }
 XrPosef UiSurfacePose() {
@@ -8394,11 +8394,20 @@ bool Begin(bool pair=false) {
     // A cinematic: the world is not drawn (cinema_screen.h) - its frame on the cinema screen, never the spatial menus.
     const bool cinema=gamestate::CinemaPlaying();
     const bool spatial=!cinema&&SpatialMenu();
-    const bool book=spatial&&gamestate::JournalOnly();
+    const bool death=spatial&&gamestate::DeathMenuOpen();
+    const bool book=spatial&&!death&&gamestate::JournalOnly();
     const bool npc=spatial&&gamestate::NpcChoicesOnly();
     // The tabbed menu (any page) and a cube opened from it: on the leather in the left hand.
-    const bool sheet=spatial&&!book&&leatherOn.load()&&gamestate::LeatherMenuOpen();
-    const bool surfaceChanged=spatial!=spatialMode||book!=journalMode||sheet!=leatherMode;
+    const bool sheet=spatial&&!death&&!book&&leatherOn.load()&&gamestate::LeatherMenuOpen();
+    const bool surfaceChanged=spatial!=spatialMode||book!=journalMode||sheet!=leatherMode||death!=deathMenuMode;
+    static panels::Offset beforeDeathOffset{};
+    if(death!=deathMenuMode) {
+        // A death never inherits a grabbed inventory position or tilt. Return
+        // the ordinary menus to their previous offset after dismissal.
+        if(death){beforeDeathOffset=menuOffset;menuOffset={};}
+        else menuOffset=beforeDeathOffset;
+    }
+    deathMenuMode=death;
     if(surfaceChanged) {
         workspacePlaced=false;uiMissingFrames=0;std::fill_n(uiCrop,4,0);
         if(book)journalPlacement.Open();
@@ -9797,11 +9806,13 @@ bool CopyUi(reshade::api::command_queue* rq) {
     }
     completeNpcLogged=npcChoicesMode;
     // On the leather only the menu's 16:9 band: nothing beyond it leaves the sheet.
-    if(leatherMode) {
+    if(leatherMode||deathMenuMode) {
+        // The native death title, subtitle and Continue button all occupy the
+        // 16:9 layout (HD y=700/900/1100). Keep the entire layout together.
         const auto band=leather::Band(int(w),int(h));   // the tabbed menu's and the cube's band alike
         crop[0]=band.x;crop[1]=band.y;crop[2]=band.w;crop[3]=band.h;
         static int told[4]{};   // once per change: which part of the canvas is on the sheet
-        if(told[0]!=band.x||told[1]!=band.y||told[2]!=band.w||told[3]!=band.h) {
+        if(leatherMode&&(told[0]!=band.x||told[1]!=band.y||told[2]!=band.w||told[3]!=band.h)) {
             char line[160];std::snprintf(line,sizeof line,"Frame leather: menu band %d,%d %dx%d of the %ux%u canvas",
                 band.x,band.y,band.w,band.h,w,h);
             Say(line);told[0]=band.x;told[1]=band.y;told[2]=band.w;told[3]=band.h;
@@ -10164,7 +10175,7 @@ bool CollectionCoversStash(){
 }
 // The stash keeps the world behind it (stash_world) like the leather: the game's own
 // black backdrop behind management menus must then be lifted round the stash.
-bool StashMenuWorld(){return stashWorld.load()&&gamestate::StashButtonsShown();}
+bool StashMenuWorld(){return !gamestate::DeathMenuOpen()&&stashWorld.load()&&gamestate::StashButtonsShown();}
 void SetCampfireCaption(bool on,const float rect[4],float width,float distance,float rise){
     for(int i=0;i<4;++i)campfireCaptionRect[i].store(rect[i]);
     campfireCaptionWidth.store(width);campfireCaptionDistance.store(distance);campfireCaptionRise.store(rise);campfireCaption.store(on);
