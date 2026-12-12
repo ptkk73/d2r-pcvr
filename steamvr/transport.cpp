@@ -8404,7 +8404,7 @@ bool Begin(bool pair=false) {
     const bool surfaceChanged=spatial!=spatialMode||book!=journalMode||sheet!=leatherMode||death!=deathMenuMode;
     static panels::Offset beforeDeathOffset{};
     if(death!=deathMenuMode) {
-        deathView.Reset();deathViewFrame=0;
+        deathView.Reset();deathViewFrame=0;deathcamera::followingAt.store(0);
         // A death never inherits a grabbed inventory position or tilt. Return
         // the ordinary menus to their previous offset after dismissal.
         if(death){beforeDeathOffset=menuOffset;menuOffset={};}
@@ -11919,6 +11919,7 @@ bool DeathView(float out[16],const float corpse[3],float standing,float upm,floa
         const float facing=heading+math::Heading(Q(head.orientation));
         deathViewBase=deathView.Step(gamestate::LocalPlayer(),now,{corpse[0],corpse[1],corpse[2]},
             Q(head.orientation),facing,standing,upm,ceiling,deathcamera::Latest(now));
+        deathcamera::followingAt.store(deathView.following?now:0);
         deathViewFrame=frameSerial;
     }
     const auto& pose=eye<0?head:views[eye&1].pose;

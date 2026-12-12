@@ -5588,6 +5588,14 @@ uintptr_t HookSpellControllerTarget(uintptr_t manager,int id) {
     return !target&&id==kInteractSkill?NearbyEntranceInteraction():target;
 }
 uintptr_t HookSpellHoverTarget(int player) {
+    if(g_enabled.load()&&gamestate::DeathMenuOpen()) {
+        const auto now=GetTickCount64(),following=deathcamera::followingAt.load();
+        if(following&&now>=following&&now-following<=250) {
+            const auto killer=deathcamera::Latest(now);
+            if(killer.id!=UINT32_MAX)
+                if(const auto unit=worldobj::ClientMonster(killer.id))return unit;
+        }
+    }
     if(g_spellCast.directed&&uintptr_t(_ReturnAddress())==d2rsig::Addr(spellaimabi::HoverCallRva+5))return 0;
     // Only just after a hand-off: no transport lock on every hover query (#159 review).
     if(g_unitSkill.load()>=0&&GetTickCount64()-g_unitAt.load()<=500)
