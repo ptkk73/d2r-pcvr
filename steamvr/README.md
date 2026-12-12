@@ -218,11 +218,8 @@ headset frame are drawn:
   glow's edge) is laid over it (`[sky] cover_rims=1`, live; DEV > HERO
   > Sky over rims; 0 keeps the rim).
 
-By turns draws a pair on a snap turn, outside first person, during stereo
-captures and on any frame without a reusable image for both eyes. Menus that
-show the world behind them (the stash, NPC dialogue, the character and
-inventory panels) now go by turns too, where they drew pairs at half the rate
-(`[stereo] turns_in_menus=1`, live; 0 draws pairs there as before).
+By turns draws a pair on a snap turn, outside first person, in open menus,
+during stereo captures and on any frame without a reusable image for both eyes.
 With `[render] desktop_one_eye` (On by default), the kept left image covers the
 right frames on the monitor.
 
