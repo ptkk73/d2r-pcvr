@@ -180,6 +180,8 @@ namespace gamestate {bool RunOnUi(D2RL::Threads::Callback callback);}
 #include "../steamvr/client_attack_timing.h"
 
 #include "monster_immunity.h"
+#include "death_camera.h"
+#include "journal_ui.h"
 #include "collection_scan.h"
 #include "collection_tab.h"
 #include "collection_tooltip_provider.h"
@@ -3521,6 +3523,7 @@ bool VrView(const d2rcam::WorldView& in, float out[16]) {
     return ours;
 }
 void AlignAreaEntry(float cameraHeading);
+namespace fx {float DeathCameraCeiling(float floor,float standing,float upm);}
 bool VrViewInner(const d2rcam::WorldView& in, float out[16]) {
     AcquireSRWLockExclusive(&g_lookLock);
     memcpy(g_lookAt, in.lookAt, sizeof g_lookAt);
@@ -3533,7 +3536,7 @@ bool VrViewInner(const d2rcam::WorldView& in, float out[16]) {
     if (g_campfire.load()) return CampfireView(in, out);
     if(gamestate::MenuOpen()&&!framevr::SpatialMenu())return false; // ordinary flat UI panel
 #endif
-    if (TopStereoOn()) return TopStereoView(in, out);
+    if (TopStereoOn()&&!gamestate::DeathMenuOpen()) return TopStereoView(in, out);
     if (!g_enabled.load() || !in.lookAtValid) return false;
     const float* G = in.gameView;   // row-major, v * M: column i is the game camera's axis i in the world
     const float* L = in.lookAt;
@@ -3600,7 +3603,7 @@ bool VrViewInner(const d2rcam::WorldView& in, float out[16]) {
     float view[16];
     d2rcam::m4::LookTo(eye, fwd, up, view);
 #ifdef D2RVR_NATIVE_OPENXR
-    const bool nativeFirst = !ThirdPerson() && !Overhead() && framevr::Active();
+    const bool nativeFirst = ((!ThirdPerson() && !Overhead())||gamestate::DeathMenuOpen()) && framevr::Active();
     if (nativeFirst) {
         const V3 gf = {-G[2], -G[6], -G[10]};
         const float mapNorth = atan2f(-gf.x, -gf.z);
@@ -3610,14 +3613,21 @@ bool VrViewInner(const d2rcam::WorldView& in, float out[16]) {
         float center[16];
         // The world's scale is the standing one in mid-air (ScaleHeight, no JumpLift): taken with the jump, Leap's
         // ~10-unit arc more than doubled it - the eyes' gap and the head's offset in the room with it.
-        framevr::View(center, A, ViewHeight() + JumpLift(rise), UserEyeHeightM(), baseHeading, recenter, -1, mapNorth, ScaleHeight());
+        const bool death=gamestate::DeathMenuOpen();
+        const float upm=std::max(1.f,ScaleHeight())/UserEyeHeightM();
+        const float roof=death?fx::DeathCameraCeiling(L[1],ViewHeight(),upm):0;
+        const auto build=[&](float* matrix,int e) {
+            if(death&&framevr::DeathView(matrix,L,ViewHeight(),upm,baseHeading-recenter,roof,e))return;
+            framevr::View(matrix,A,ViewHeight()+JumpLift(rise),UserEyeHeightM(),baseHeading,recenter,e,mapNorth,ScaleHeight());
+        };
+        build(center,-1);
         eye = {-center[12]*center[0]-center[13]*center[1]-center[14]*center[2],
                -center[12]*center[4]-center[13]*center[5]-center[14]*center[6],
                -center[12]*center[8]-center[13]*center[9]-center[14]*center[10]};
         hang = eye;
         const float centerPosition[3]={eye.x,eye.y,eye.z};
         billboards::SetCenter(centerPosition);
-        framevr::View(view, A, ViewHeight() + JumpLift(rise), UserEyeHeightM(), baseHeading, recenter, g_eye.load(), mapNorth, ScaleHeight());
+        build(view,g_eye.load());
         if ((g_eye.load() & 1) == 0) stereoreplay::SetLeftView(view, framevr::ReplayShift());   // the replay's right eye: this one moved along its x
         fwd = {-center[2], -center[6], -center[10]};
         const float horizontal = std::hypot(fwd.x, fwd.z);
@@ -10101,7 +10111,7 @@ void DesktopTick();
 void PushArms() {
     // Only in a game area: on the main menu's character screen the hero stood
     // headless, his arms on the controllers (2026-10-05) - there he is the game's.
-    const bool on = g_enabled.load() && g_inWorld.load();
+    const bool on = g_enabled.load() && g_inWorld.load() && !gamestate::DeathMenuOpen();
     const D2RVR_Shared* sh = g_shared;
     skel::Input in;
 #ifdef D2RVR_NATIVE_OPENXR
@@ -11475,6 +11485,7 @@ bool WorldMenuBlocksEffects() {
     // The leather keeps the world round it (leather_world), so its effects too.
     // A cinematic: no sky, fog or ceiling over the movie (the game draws no world under it).
     if(gamestate::CinemaPlaying())return true;
+    if(gamestate::DeathMenuOpen()&&framevr::SpatialMenu())return false;
     return framevr::panels::BlockWorldEffects(gamestate::MenuOpen(),framevr::SpatialMenu(),
         gamestate::OpaqueMenuOpen()&&!framevr::LeatherMenuWorld()&&!framevr::StashMenuWorld());
 #else
@@ -11948,6 +11959,22 @@ void GameCeilingInputs(engineunits::CeilingIn* c) {
     if (raised != c->height) { c->height = raised; c->heightFrom = clear->over; }
     c->height += CeilingLift(c->hero[1]);   // its top over the level's highest floor, not the lowest he has stood on
     c->reach = gameceiling::WallReach(c->height, g_set.ceilFloor.load());
+}
+
+// No guessed upward ray through unloaded meshes. Unknown indoor geometry keeps
+// the existing standing clearance; known generated roofs use their lowest rock.
+float DeathCameraCeiling(float floor,float standing,float upm) {
+    float ceiling=g_underground.load()?floor+standing:floor+3.f*upm;
+    if(GameCeilingByGame()) {
+        engineunits::CeilingIn c;GameCeilingInputs(&c);
+        if(c.kind>=0&&c.kind<gameceiling::kKindCount&&c.height>0)
+            ceiling=std::min(floor+3.f*upm,c.floorY+c.height-
+                gameceiling::kKinds[c.kind].relief*c.tileWorld/gameceiling::kTile-.2f*upm);
+    } else if(CeilWanted()) {
+        float height,bright,light,relief;CeilingNow(&height,&bright,&light,&relief);
+        ceiling=std::min(floor+3.f*upm,AreaFloor(floor)+height+CeilingLift(floor)-std::max(0.f,relief)-.2f*upm);
+    }
+    return ceiling;
 }
 
 // The pictures of each act as the shader's preprocessor definitions; only what
@@ -13710,6 +13737,7 @@ DWORD WINAPI UpdateThread(void*) {
 #endif
         lootscan::Tick(nowMs);      // loot beams: the beam-worthy items lying near the hero
         roomstitchvr::Tick(nowMs);  // rooms built to meet the way toward the hero: the hero's room, the hook
+        deathcamera::Tick(nowMs,g_enabled.load()&&g_inWorld.load()&&gamestate::DeathMenuOpen());
         monsterimmunity::Tick(nowMs, g_enabled.load() && g_inWorld.load() && !gamestate::MenuOpen());
 #endif
 #ifdef D2RVR_NATIVE_OPENXR
@@ -14184,6 +14212,7 @@ D2RL_PLUGIN_EXPORT bool D2RLoaderLoadPlugin(const PluginContext* ctx) noexcept {
                                      framevr::lootbeams::FirstRune, framevr::lootbeams::LastRune + 1);   // 34 = no runes
         lootscan::Init(ctx, IniB(L"loot", L"beams", true), wanted);
         monsterimmunity::Init(ctx);
+        deathcamera::Init(ctx);
     }
 #endif
     if (HANDLE h = CreateThread(nullptr, 0, UpdateThread, nullptr, 0, &g_updateThreadId)) CloseHandle(h);

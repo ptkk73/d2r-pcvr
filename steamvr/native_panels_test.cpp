@@ -13,7 +13,7 @@ static void Check(bool ok,const char* message){if(!ok){std::fprintf(stderr,"FAIL
 int main(){
     Check(panels::Modal("YouDiedModal"),"death opens the VR workspace instead of remaining in the eye HUD");
     Check(panels::UpperBand("YouDiedModal"),"death content uses the native widescreen layout");
-    Check(panels::OpaqueBackground("YouDiedModal"),"death text has a shared readable black background");
+    Check(!panels::OpaqueBackground("YouDiedModal"),"death prompt keeps the corpse camera visible behind its native tint");
     Check(!panels::Modal("YouDiedModalMessage"),"death command target is not a panel");
     for(int preset=0;preset<3;++preset)for(bool main:{false,true}) {
         const float distance=panels::MenuDistance(preset,main);

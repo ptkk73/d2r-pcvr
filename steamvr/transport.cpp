@@ -31,6 +31,7 @@
 #include "transport.h"
 #include "../vr/bow.h"
 #include "../vr/crossbow.h"
+#include "../vr/death_camera.h"
 #include "../vr/melee.h"
 #include "../vr/billboards.h"
 #include "frame_math.h"
@@ -1358,6 +1359,7 @@ std::atomic<int> turnCaptureWriting{0},turnCaptureWritten{0},turnCaptureFailed{0
 std::atomic<bool> uiSupported{false};
 bool journalMode=false,spatialMode=false,workspacePlaced=false,opaqueMenuMode=false,upperBandMenuMode=false,deathMenuMode=false;
 bool npcChoicesMode=false;
+deathcam::Camera deathView;uint64_t deathViewFrame=0;math::Quat deathViewBase{0,0,0,1};
 UiBlit uiBlit;
 UiBlit mapBlit; // Own descriptors: native menu and map copies may share a frame.
 potions::Models potionModels;
@@ -8402,6 +8404,7 @@ bool Begin(bool pair=false) {
     const bool surfaceChanged=spatial!=spatialMode||book!=journalMode||sheet!=leatherMode||death!=deathMenuMode;
     static panels::Offset beforeDeathOffset{};
     if(death!=deathMenuMode) {
+        deathView.Reset();deathViewFrame=0;
         // A death never inherits a grabbed inventory position or tilt. Return
         // the ordinary menus to their previous offset after dismissal.
         if(death){beforeDeathOffset=menuOffset;menuOffset={};}
@@ -8426,12 +8429,12 @@ bool Begin(bool pair=false) {
     // Rearm pointer input when story/choices change, keeping the same anchored
     // canvas. A trigger that dismisses speech must not also choose an option.
     if(surfaceChanged||npc!=npcChoicesMode){ReleasePanelInput();panelMouse.Suspend();}
-    const bool opaque=spatial&&gamestate::OpaqueMenuOpen()&&!sheet;
+    const bool opaque=spatial&&!death&&gamestate::OpaqueMenuOpen()&&!sheet;
     if(opaque!=opaqueMenuMode)Say(opaque?"Frame panels: shared black menu background":"Frame panels: spatial background restored");
     leatherMode=sheet;leatherShown=sheet&&leatherWorld.load();
     // The game's stencil hole behind its menu, filled - on the leather, and at the campfire: its
     // menu's boxes cut dark holes into the scene there (where the board's strip is drawn by the game).
-    uiworld::ShowWorldBehindMenu(leatherShown.load()||campfirePointer.load()||StashMenuWorld());
+    uiworld::ShowWorldBehindMenu(death||leatherShown.load()||campfirePointer.load()||StashMenuWorld());
     spatialMode=spatial;journalMode=book;npcChoicesMode=npc;opaqueMenuMode=opaque;upperBandMenuMode=spatial&&gamestate::UpperBandMenuOpen();uiEye.copied=false;
     mapEye.copied=false;hud::MapFrame();hud::ChatFrame(chatSourceRequested||chatShown||wristchatnative::Ready(),chatModel.editing&&wristchatnative::Typing(),chatShown,chatModel.session);
     // The campfire draws no pair (no BeginEye): this frame begins at the present, after the menu
@@ -10990,7 +10993,7 @@ void EndPair() {
         }
     }
     XrCompositionLayerQuad bloodQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    if(bloodImageReady&&bloodShown&&bloodOutput.visible&&layer&&!panelMode&&!blackMenu&&!settingsModel.open&&
+    if(bloodImageReady&&!deathMenuMode&&bloodShown&&bloodOutput.visible&&layer&&!panelMode&&!blackMenu&&!settingsModel.open&&
        !bodyCalibration.Active()&&headSpace&&count<contentLimit) {
         const auto extent=blood::VisorExtent(
             {views[0].fov.angleLeft,views[0].fov.angleRight,views[0].fov.angleDown,views[0].fov.angleUp},
@@ -11906,6 +11909,27 @@ bool View(float out[16],const float hero[3],float eyeHeight,float userEyeHeight,
         const auto apart=math::Rotate(math::Conjugate(Q(views[0].pose.orientation)),V(views[1].pose.position)-V(views[0].pose.position));
         replayShift=apart.x*upm;
     }
+    math::View(position,turn,out);return true;
+}
+bool DeathView(float out[16],const float corpse[3],float standing,float upm,float heading,float ceiling,int eye) {
+    std::lock_guard lock(mutex);
+    if(!Active()||!deathMenuMode||!std::isfinite(ceiling)||upm<=0)return false;
+    if(!deathView.active||deathViewFrame!=frameSerial) {
+        const auto now=GetTickCount64();
+        const float facing=heading+math::Heading(Q(head.orientation));
+        deathViewBase=deathView.Step(gamestate::LocalPlayer(),now,{corpse[0],corpse[1],corpse[2]},
+            Q(head.orientation),facing,standing,upm,ceiling,deathcamera::Latest(now));
+        deathViewFrame=frameSerial;
+    }
+    const auto& pose=eye<0?head:views[eye&1].pose;
+    // Stay directly over the corpse; headset orientation and the physical eye
+    // separation remain live. Room walking cannot push the observer through a roof.
+    const auto offset=math::Rotate(deathViewBase,V(pose.position)-V(head.position))*upm;
+    auto position=deathView.anchor+math::Vec{0,deathView.height,0}+offset;
+    position.y=std::min(position.y,ceiling);
+    const auto turn=math::Multiply(deathViewBase,Q(pose.orientation));
+    if(eye>=0){viewBase[eye&1]=deathViewBase;auto& w=viewWorld[eye&1];w.at=position;w.turn=turn;w.ok=true;w.hero={corpse[0],corpse[1],corpse[2]};}
+    if(eye==0){const auto apart=math::Rotate(math::Conjugate(Q(views[0].pose.orientation)),V(views[1].pose.position)-V(views[0].pose.position));replayShift=apart.x*upm;}
     math::View(position,turn,out);return true;
 }
 bool Projection(float out[16],float nearWorld,int eye,bool stale) {
