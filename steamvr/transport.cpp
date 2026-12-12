@@ -9173,7 +9173,18 @@ void CaptureTurn(int turned) {
     ++turnCaptureWriting;
     try{std::thread(WriteTurnCapture,std::move(job)).detach();}catch(...){--turnCaptureWriting;skip("no thread to write it");}
 }
-bool DeathEye(int eye,math::Vec& at,math::Quat& turn);
+// Where DeathView puts an eye (eye<0: the head) this frame: the camera's
+// point, headset orientation and the physical eye separation live on top of
+// it. Room walking cannot push the observer through a roof. False before
+// DeathView ran in this death.
+bool DeathEye(int eye,math::Vec& at,math::Quat& turn) {
+    if(!deathMenuMode||!deathView.active||deathViewUpm<=0)return false;
+    const auto& pose=eye<0?head:views[eye&1].pose;
+    at=deathView.Eye()+math::Rotate(deathViewBase,V(pose.position)-V(head.position))*deathViewUpm;
+    at.y=std::min(at.y,deathViewCeiling);
+    turn=math::Multiply(deathViewBase,Q(pose.orientation));
+    return true;
+}
 // The death camera's killer plate (d2rcam::SetDeathPlateUnit). The left eye's
 // UI pass draws it parked under the death menu's 16:9 band, which the menu
 // panel never shows. The box round that point goes over each eye's picture
@@ -12333,18 +12344,6 @@ bool View(float out[16],const float hero[3],float eyeHeight,float userEyeHeight,
         replayShift=apart.x*upm;
     }
     math::View(position,turn,out);return true;
-}
-// Where DeathView puts an eye (eye<0: the head) this frame: the camera's
-// point, headset orientation and the physical eye separation live on top of
-// it. Room walking cannot push the observer through a roof. False before
-// DeathView ran in this death.
-bool DeathEye(int eye,math::Vec& at,math::Quat& turn) {
-    if(!deathMenuMode||!deathView.active||deathViewUpm<=0)return false;
-    const auto& pose=eye<0?head:views[eye&1].pose;
-    at=deathView.Eye()+math::Rotate(deathViewBase,V(pose.position)-V(head.position))*deathViewUpm;
-    at.y=std::min(at.y,deathViewCeiling);
-    turn=math::Multiply(deathViewBase,Q(pose.orientation));
-    return true;
 }
 bool DeathView(float out[16],const float corpse[3],float standing,float upm,float heading,float ceiling,int eye) {
     std::lock_guard lock(mutex);
