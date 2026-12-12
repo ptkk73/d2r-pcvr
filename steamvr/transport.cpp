@@ -1386,6 +1386,7 @@ std::atomic<bool> uiSupported{false};
 bool journalMode=false,spatialMode=false,workspacePlaced=false,opaqueMenuMode=false,upperBandMenuMode=false,deathMenuMode=false;
 bool npcChoicesMode=false;
 deathcam::Camera deathView;uint64_t deathViewFrame=0;math::Quat deathViewBase{0,0,0,1};
+float deathViewUpm=0,deathViewCeiling=0;   // DeathView's, for DeathEye
 UiBlit uiBlit;
 UiBlit mapBlit; // Own descriptors: native menu and map copies may share a frame.
 potions::Models potionModels;
@@ -8897,6 +8898,8 @@ bool TurnTarget(ID3D12Resource* image) {
 // world. Hands and weapons sit within the first; the ground at the feet,
 // even looking straight down, past the second.
 constexpr float CarriedNear=1.0f,CarriedFar=1.6f;
+bool DeathPlateWanted();
+bool LayDeathPlate(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,D3D12_RESOURCE_STATES state);
 bool TurnEye(int i) {
     auto& e=eyes[i];
     // All of a swapchain's images are alike: checked before one is acquired,
@@ -8959,7 +8962,8 @@ bool TurnEye(int i) {
     // is turned into turnTarget, its interface laid over it there as the game
     // blends it (UNORM), and then it goes to its swapchain image.
     ID3D12Resource* image=e.images[e.index].texture;
-    const bool layered=layerKept[i]&&TurnTarget(image);
+    const bool plate=DeathPlateWanted();   // the killer's plate goes over the turned eye too
+    const bool layered=(layerKept[i]||plate)&&TurnTarget(image);
     turnWarp.Sharpen(turnsSharp.load());turnWarp.Fill(turnsFill.load());turnWarp.Rims(turnsRims.load());
     const bool turned=turnWarp.Render(device.Get(),e.commands.Get(),turnImages[i].Get(),layered?turnTarget.Get():image,h,i,moving,fromDrawn);
     if(turnCapture.left>0){auto& c=turnCapture;c.noted=true;c.fromDrawn=fromDrawn;c.moved=moving;c.other=other;c.own=depth;c.turn=h;}
@@ -8969,7 +8973,8 @@ bool TurnEye(int i) {
         // Its own interface as its pass drew it, turned as its picture was:
         // each label where this eye last saw it, at its own depth, never moved
         // with the scene behind it or cut along a monster's edge.
-        LayInterface(e.commands.Get(),turnLayers[i].Get(),turnTarget.Get(),h,i*2,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if(layerKept[i])LayInterface(e.commands.Get(),turnLayers[i].Get(),turnTarget.Get(),h,i*2,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if(plate)LayDeathPlate(e.commands.Get(),turnTarget.Get(),i,D3D12_RESOURCE_STATE_RENDER_TARGET);
         D3D12_RESOURCE_BARRIER c[2]{};
         for(auto& x:c){x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;x.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;}
         c[0].Transition.pResource=turnTarget.Get();c[0].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;c[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -9168,6 +9173,103 @@ void CaptureTurn(int turned) {
     ++turnCaptureWriting;
     try{std::thread(WriteTurnCapture,std::move(job)).detach();}catch(...){--turnCaptureWriting;skip("no thread to write it");}
 }
+bool DeathEye(int eye,math::Vec& at,math::Quat& turn);
+// The death camera's killer plate (d2rcam::SetDeathPlateUnit). The left eye's
+// UI pass draws it parked under the death menu's 16:9 band, which the menu
+// panel never shows. The box round that point goes over each eye's picture
+// with the parked point at the killer's head as that eye sees it: at the
+// monster's own depth in both eyes, the plate's own size as in play, and still
+// while the menu panel and the head move. The head point is smoothed a little
+// (DeathPlateFollow), so a step's bob does not shake the plate.
+constexpr int PlateBoxW=1024,PlateBoxH=480,PlateAbove=260;   // UI pixels round the parked point: room for the plate and its immunity lines whichever way the game hangs them
+ComPtr<ID3D12Resource> deathPlate;
+TurnWarp plateWarp;   // its own descriptors: never one an eye's interface or the turned eye uses this frame
+bool plateWarpTried=false;
+struct DeathPlateFollow {math::Vec at{};ULONGLONG time=0;unsigned frame=~0u;bool ok=false;} plateFollow;
+bool DeathPlateWanted() {
+    d2rcam::DeathPlate p;
+    return deathMenuMode&&d2rcam::LatestDeathPlate(p)&&GetTickCount64()-p.at<=d2rcam::DeathPlateFreshMs;
+}
+// target in `state` (and left so): an eye's picture, UNORM-compatible, as LayInterface takes it.
+bool LayDeathPlate(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,D3D12_RESOURCE_STATES state) {
+    d2rcam::DeathPlate p;const auto now=GetTickCount64();
+    if(!deathMenuMode||!d2rcam::LatestDeathPlate(p)||now-p.at>d2rcam::DeathPlateFreshMs||!(p.canvas[0]>0&&p.canvas[1]>0)){plateFollow.ok=false;return false;}
+    if(!RenderTargetCompatible(target->GetDesc().Format,UnormView(turnFormat)))return false;
+    if(!plateWarpTried) {
+        plateWarpTried=true;
+        if(!plateWarp.Initialize(device.Get(),turnFormat,nullptr)||!plateWarp.InterfaceReady())
+            Say("Frame death camera: the killer's plate cannot be laid over the eyes (no interface pipeline); it is left off the menu");
+    }
+    if(!plateWarp.InterfaceReady())return false;
+    uint32_t w=0,h=0;int32_t crop[4]{};
+    auto* ui=reinterpret_cast<ID3D12Resource*>(hud::UiTexture(w,h,crop));
+    if(!ui||w<64||h<64)return false;
+    // Once a headset frame: the head point, eased (a step or a death throe's bob
+    // stays out of the plate; a jump of more than a few metres is taken at once).
+    const math::Vec anchor{p.world[0],p.world[1],p.world[2]};
+    if(plateFollow.frame!=frameSerial) {
+        const float dt=plateFollow.ok?float(std::min<ULONGLONG>(now-plateFollow.time,100))*.001f:0.f;
+        const auto gap=anchor-plateFollow.at;
+        if(!plateFollow.ok||math::Dot(gap,gap)>40.f*40.f)plateFollow.at=anchor;
+        else {
+            const float across=1-std::exp(-24*dt),up=1-std::exp(-10*dt);
+            plateFollow.at=plateFollow.at+math::Vec{gap.x*across,gap.y*up,gap.z*across};
+        }
+        plateFollow.time=now;plateFollow.frame=frameSerial;plateFollow.ok=true;
+    }
+    math::Vec at{};math::Quat turn{0,0,0,1};
+    if(!DeathEye(eye,at,turn))return false;
+    // The head point in this eye's picture (uv, down from the top), as Projection draws it.
+    const auto d=math::Rotate(math::Conjugate(turn),plateFollow.at-at);
+    if(d.z>-1e-3f)return false;   // behind this eye
+    const auto& f=views[eye&1].fov;
+    const float l=std::tan(f.angleLeft),r=std::tan(f.angleRight),down=std::tan(f.angleDown),up=std::tan(f.angleUp);
+    if(!(r>l&&up>down))return false;
+    const float eu=(d.x/-d.z-l)/(r-l),ev=(up-d.y/-d.z)/(up-down);
+    if(eu<-.5f||eu>1.5f||ev<-.5f||ev>1.5f)return false;   // the plate could not reach the picture
+    // The parked point in the UI image, and the box round it: under the band the
+    // menu panel shows (crop), so none of the menu comes along.
+    const float px=p.park[0]*float(w)/p.canvas[0],py=p.park[1]*float(h)/p.canvas[1];
+    const int bw=std::min<int>(PlateBoxW,int(w)),bh=std::min<int>(PlateBoxH,int(h));
+    const int bandBottom=crop[3]>0?std::clamp(int(crop[1]+crop[3]),0,int(h)):0;
+    const int bx=std::clamp(int(px)-bw/2,0,int(w)-bw),by=std::clamp(std::max(int(py)-PlateAbove,bandBottom),0,int(h)-bh);
+    if(deathPlate) {
+        const auto k=deathPlate->GetDesc();
+        if(k.Width!=UINT64(bw)||k.Height!=UINT(bh)||k.Format!=ui->GetDesc().Format){if(!WaitGpu())return false;deathPlate.Reset();}
+    }
+    if(!deathPlate) {
+        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        auto desc=ui->GetDesc();desc.Alignment=0;desc.Width=UINT64(bw);desc.Height=UINT(bh);desc.Flags=D3D12_RESOURCE_FLAG_NONE;desc.MipLevels=1;desc.DepthOrArraySize=1;
+        if(!Hr(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(&deathPlate)),"create death camera plate"))return false;
+    }
+    constexpr auto readable=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    D3D12_RESOURCE_BARRIER b[2]{};
+    for(auto& x:b){x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;x.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;}
+    b[0].Transition.pResource=ui;b[0].Transition.StateBefore=readable;b[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+    b[1].Transition.pResource=deathPlate.Get();b[1].Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;b[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
+    list->ResourceBarrier(2,b);
+    D3D12_TEXTURE_COPY_LOCATION to{},from{};
+    to.pResource=deathPlate.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;to.SubresourceIndex=0;
+    from.pResource=ui;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;from.SubresourceIndex=0;
+    const D3D12_BOX box{UINT(bx),UINT(by),0,UINT(bx+bw),UINT(by+bh),1};
+    list->CopyTextureRegion(&to,0,0,0,&from,&box);
+    for(auto& x:b)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
+    list->ResourceBarrier(2,b);
+    // This picture's uv to the box's: the UI image lies over the picture uv for
+    // uv (as the game lays it in play), moved so the parked point is the head point.
+    const float fw=float(w),fh=float(h);
+    const std::array<float,9> homography{fw/bw,0,(px-eu*fw-bx)/bw, 0,fh/bh,(py-ev*fh-by)/bh, 0,0,1};
+    D3D12_RESOURCE_BARRIER t{};t.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    t.Transition={target,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,state,D3D12_RESOURCE_STATE_RENDER_TARGET};
+    const bool moved=state!=D3D12_RESOURCE_STATE_RENDER_TARGET;
+    if(moved)list->ResourceBarrier(1,&t);
+    const bool laid=plateWarp.Interface(device.Get(),list,deathPlate.Get(),target,homography,(eye&1)*2+int(frameSerial&1));
+    std::swap(t.Transition.StateBefore,t.Transition.StateAfter);
+    if(moved)list->ResourceBarrier(1,&t);
+    static bool told=false;
+    if(laid&&!told){told=true;Say("Frame death camera: the killer's plate laid over each eye at its head (first frame)");}
+    return laid;
+}
 bool Copy(ID3D12Resource* src,Eye& e,reshade::api::command_queue* rq) {
     // The runtime orders images on our bound D3D12 queue. Our allocator has a
     // separate lifetime: never reset it until its own previous copy completed.
@@ -9206,6 +9308,7 @@ bool Copy(ID3D12Resource* src,Eye& e,reshade::api::command_queue* rq) {
         layersFailed=true;layerKept={};
         Say("Frame OpenXR: by turns - the game's interface could not be laid back; from the next frame it stays in the picture");
     }
+    if(deathMenuMode)LayDeathPlate(e.commands.Get(),src,int(eye),D3D12_RESOURCE_STATE_COPY_SOURCE);
     e.commands->CopyResource(dest,src);
     const bool pairLeft=!turnFrame&&mirrorSupported&&eyes[0].acquired&&eyes[0].copied;
     if(eye==1&&mirrorMono&&(pairLeft||(turnFrame&&turnKept[0]))) {
@@ -12231,6 +12334,18 @@ bool View(float out[16],const float hero[3],float eyeHeight,float userEyeHeight,
     }
     math::View(position,turn,out);return true;
 }
+// Where DeathView puts an eye (eye<0: the head) this frame: the camera's
+// point, headset orientation and the physical eye separation live on top of
+// it. Room walking cannot push the observer through a roof. False before
+// DeathView ran in this death.
+bool DeathEye(int eye,math::Vec& at,math::Quat& turn) {
+    if(!deathMenuMode||!deathView.active||deathViewUpm<=0)return false;
+    const auto& pose=eye<0?head:views[eye&1].pose;
+    at=deathView.Eye()+math::Rotate(deathViewBase,V(pose.position)-V(head.position))*deathViewUpm;
+    at.y=std::min(at.y,deathViewCeiling);
+    turn=math::Multiply(deathViewBase,Q(pose.orientation));
+    return true;
+}
 bool DeathView(float out[16],const float corpse[3],float standing,float upm,float heading,float ceiling,int eye) {
     std::lock_guard lock(mutex);
     if(!Active()||!deathMenuMode||!std::isfinite(ceiling)||upm<=0)return false;
@@ -12242,13 +12357,9 @@ bool DeathView(float out[16],const float corpse[3],float standing,float upm,floa
         deathcamera::followingAt.store(deathView.following?now:0);
         deathViewFrame=frameSerial;
     }
-    const auto& pose=eye<0?head:views[eye&1].pose;
-    // Stay directly over the corpse; headset orientation and the physical eye
-    // separation remain live. Room walking cannot push the observer through a roof.
-    const auto offset=math::Rotate(deathViewBase,V(pose.position)-V(head.position))*upm;
-    auto position=deathView.anchor+math::Vec{0,deathView.height,0}+offset;
-    position.y=std::min(position.y,ceiling);
-    const auto turn=math::Multiply(deathViewBase,Q(pose.orientation));
+    deathViewUpm=upm;deathViewCeiling=ceiling;
+    math::Vec position{};math::Quat turn{0,0,0,1};
+    DeathEye(eye,position,turn);
     if(eye>=0){viewBase[eye&1]=deathViewBase;auto& w=viewWorld[eye&1];w.at=position;w.turn=turn;w.ok=true;w.hero={corpse[0],corpse[1],corpse[2]};}
     if(eye==0){const auto apart=math::Rotate(math::Conjugate(Q(views[0].pose.orientation)),V(views[1].pose.position)-V(views[0].pose.position));replayShift=apart.x*upm;}
     math::View(position,turn,out);return true;
@@ -12324,7 +12435,7 @@ void Shutdown(bool preserveResolution) {
     for(auto& e:eyes){if(e.chain&&pDestroySwapchain)pDestroySwapchain(e.chain);e={};}
     mirrorSupported=mirrorMono=false;
     turnFrame=keepTurns=keepDepth=false;lastEyes={};viewBase={{{0,0,0,1},{0,0,0,1}}};viewWorld={};turnDepths={};turnCounts={};turnImages={};turnKept={};turnImagesFailed=turnWarpTried=false;turnWarp={};
-    turnLayers={};layerKept={};turnTarget.Reset();layersFailed=false;placesKept={};placesKeptCount=0;
+    turnLayers={};layerKept={};turnTarget.Reset();layersFailed=false;deathPlate.Reset();plateWarp={};plateWarpTried=false;plateFollow={};placesKept={};placesKeptCount=0;
     turnCapture.left=0;turnCapture.buffer.Reset();turnCapture.size=0;turnCapture.list.Reset();turnCapture.allocator.Reset();
     for(auto& s:handSpaces){if(s&&pDestroySpace)pDestroySpace(s);s=XR_NULL_HANDLE;}
     if(headSpace&&pDestroySpace)pDestroySpace(headSpace);if(space&&pDestroySpace)pDestroySpace(space);

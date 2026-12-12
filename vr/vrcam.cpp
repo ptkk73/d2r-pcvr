@@ -5601,7 +5601,7 @@ uintptr_t HookSpellHoverTarget(int player) {
         if(following&&now>=following&&now-following<=250) {
             const auto killer=deathcamera::Latest(now);
             if(killer.id!=UINT32_MAX)
-                if(const auto unit=worldobj::ClientMonster(killer.id))return unit;
+                if(const auto unit=worldobj::ClientMonster(killer.id)){d2rcam::SetDeathPlateUnit(unit);return unit;}   // its plate over it in each eye
         }
     }
     if(g_spellCast.directed&&uintptr_t(_ReturnAddress())==d2rsig::Addr(spellaimabi::HoverCallRva+5))return 0;
