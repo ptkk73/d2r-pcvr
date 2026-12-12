@@ -11972,15 +11972,15 @@ void GameCeilingInputs(engineunits::CeilingIn* c) {
 // No guessed upward ray through unloaded meshes. Unknown indoor geometry keeps
 // the existing standing clearance; known generated roofs use their lowest rock.
 float DeathCameraCeiling(float floor,float standing,float upm) {
-    float ceiling=g_underground.load()?floor+standing:floor+3.f*upm;
+    float ceiling=g_underground.load()?floor+standing:floor+4.5f*upm;
     if(GameCeilingByGame()) {
         engineunits::CeilingIn c;GameCeilingInputs(&c);
         if(c.kind>=0&&c.kind<gameceiling::kKindCount&&c.height>0)
-            ceiling=std::min(floor+3.f*upm,c.floorY+c.height-
+            ceiling=std::min(floor+4.5f*upm,c.floorY+c.height-
                 gameceiling::kKinds[c.kind].relief*c.tileWorld/gameceiling::kTile-.2f*upm);
     } else if(CeilWanted()) {
         float height,bright,light,relief;CeilingNow(&height,&bright,&light,&relief);
-        ceiling=std::min(floor+3.f*upm,AreaFloor(floor)+height+CeilingLift(floor)-std::max(0.f,relief)-.2f*upm);
+        ceiling=std::min(floor+4.5f*upm,AreaFloor(floor)+height+CeilingLift(floor)-std::max(0.f,relief)-.2f*upm);
     }
     return ceiling;
 }
