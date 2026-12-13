@@ -1,5 +1,6 @@
 #pragma once
 #include "rune_guide.h"
+#include "rune_book.h"
 #include "collection_view.h"
 #include "loot_beams.h"
 #include "vr_settings_draw.h"
@@ -8,9 +9,88 @@
 #include <vector>
 
 namespace framevr::runeguide {
+// The collection catalog gives the word modifiers only. Each socket also
+// contributes its own effect, including repeated copies of the same rune.
+inline const char* SocketBonus(int n,const std::string& type) {
+    struct Effect {const char* weapon;const char* armor=nullptr;const char* shield=nullptr;};
+    static constexpr Effect effects[]={
+        {""},
+        {"+50 Attack Rating, +1 Light Radius","+15 Defense, +1 Light Radius"},
+        {"+75% Damage and +50 Attack Rating vs Undead","15% Slower Stamina Drain","7% Increased Chance of Blocking"},
+        {"+2 Mana after each Kill"},
+        {"Knockback","+30 Defense vs Missile"},
+        {"-25% Target Defense","Regenerate Mana 15%"},
+        {"+9 Maximum Damage","15% Damage Taken Goes to Mana"},
+        {"+75 Poison Damage over 5 seconds","Poison Resist +30%","Poison Resist +35%"},
+        {"Adds 5-30 Fire Damage","Fire Resist +30%","Fire Resist +35%"},
+        {"Adds 1-50 Lightning Damage","Lightning Resist +30%","Lightning Resist +35%"},
+        {"Adds 3-14 Cold Damage (3 seconds)","Cold Resist +30%","Cold Resist +35%"},
+        {"7% Life Stolen per Hit","Attacker Takes Damage of 14"},
+        {"+9 Minimum Damage","Damage Reduced by 7"},
+        {"20% Increased Attack Speed","20% Faster Hit Recovery","20% Faster Block Rate"},
+        {"Hit Causes Monster to Flee 25%","Replenish Life +7"},
+        {"Requirements -20%","Requirements -15%"},
+        {"+10 Vitality"},{"+10 Energy"},{"+10 Dexterity"},{"+10 Strength"},
+        {"75% Extra Gold from Monsters","50% Extra Gold from Monsters"},
+        {"+75% Damage and +100 Attack Rating vs Demons","+30% Enhanced Defense"},
+        {"25% Chance of Open Wounds","All Resistances +15","All Resistances +22"},
+        {"Prevent Monster Heal","Magic Damage Reduced by 7"},
+        {"30% Better Chance of Getting Magic Items","25% Better Chance of Getting Magic Items"},
+        {"+20% Bonus to Attack Rating","+5% Maximum Poison Resist"},
+        {"7% Mana Stolen per Hit","+5% Maximum Fire Resist"},
+        {"+50% Enhanced Damage","+5% Maximum Cold Resist"},
+        {"20% Deadly Strike","+5% Maximum Lightning Resist"},
+        {"Hit Blinds Target","Increase Maximum Mana 5%","+50 Mana"},
+        {"20% Chance of Crushing Blow","Damage Reduced by 8%"},
+        {"Ignore Target Defense","Increase Maximum Life 5%","+50 Life"},
+        {"Freezes Target +3","Cannot Be Frozen"},
+        {"Indestructible"}
+    };
+    const auto& e=effects[n];
+    const bool shield=type=="shld"||type=="pala"||type=="grim"||type=="head"||type=="ashd";
+    if(shield&&e.shield)return e.shield;
+    if((shield||type=="tors"||type=="helm")&&e.armor)return e.armor;
+    return e.weapon;
+}
+
+inline Book BuildBook(const collection::Library& library) {
+    Book book;
+    constexpr auto category=collection::Category::Runewords;
+    for(uint32_t i=0;i<library.Size(category);++i){
+        const auto* e=library.At(category,i);
+        if(!e||e->extra.empty())continue;
+        Page page{e->name,collection::TypeNames(e->base),collection::RuneNames(e->extra),e->level,{},{}};
+        std::istringstream mods(e->stats),codes(e->extra);
+        std::string line;
+        while(std::getline(mods,line,'|')){
+            // Older catalogs flatten tri-element damage and round level scaling to zero.
+            if((e->name=="Famine"||e->name=="Harmony")&&line.find("Minimum Fire Damage")!=std::string::npos)
+                line=std::string("Adds ")+(e->name=="Famine"?"50-200":"55-160")+" each of Fire, Lightning and Cold Damage";
+            if(line.find("(0 per Level)")!=std::string::npos){
+                if(e->name=="Leaf")line="+2 Defense per character level";
+                if(e->name=="Fortitude")line="+1-1.5 Life per character level";
+            }
+            if(!line.empty())page.stats.push_back(line);
+        }
+        if(e->name=="Famine"&&e->stats.find("Ethereal")==std::string::npos)page.stats.push_back("Ethereal");
+        if(e->name=="Holy Thunder"&&e->stats.find("Maximum Damage")==std::string::npos)page.stats.push_back("+10 to Maximum Damage");
+        if(page.stats.empty())page.stats.push_back("Word modifiers unavailable in this catalog");
+        while(codes>>line){
+            const int n=lootbeams::RuneNumber(collection::Library::CodeOf(line));
+            if(n)page.bonuses.push_back(collection::RuneNames(line)+"   /   "+SocketBonus(n,e->type));
+        }
+        book.push_back(std::move(page));
+    }
+    std::sort(book.begin(),book.end(),[](const Page& a,const Page& b){
+        return a.name==b.name?a.bases<b.bases:a.name<b.name;
+    });
+    return book;
+}
+
 struct Recipe {
     std::string name,order,bases;
     std::array<int,34> need{};
+    std::vector<int> sockets{};
 };
 using Recipes=std::vector<Recipe>;
 inline Recipes Catalog(const collection::Library& library) {
@@ -27,6 +107,7 @@ inline Recipes Catalog(const collection::Library& library) {
             const int n=lootbeams::RuneNumber(collection::Library::CodeOf(code));
             if(!n){valid=false;break;}
             ++word.need[n];
+            word.sockets.push_back(n);
         }
         if(!valid)continue;
         // Collection splits some words into separate weapon and armor cards.
@@ -82,7 +163,19 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
         const float top=(step-4)*.5f;
         p.TextFit(word.name,TextStyle::Strong,{x+18,y,width*.54f,top},color);
         p.TextFit(word.bases,TextStyle::Small,{x+width*.57f,y,width*.40f,top},Color::Quiet,Align::Trailing);
-        p.TextFit(word.order,TextStyle::Value,{x+18,y+top,width-36,top},Color::Text);
+        auto remaining=stock.counts;
+        std::string_view order=word.order;
+        std::array<Span,6> spans{};
+        int count=0;
+        for(int n:word.sockets){
+            if(count==6)break;
+            const auto space=order.find(' ');
+            const auto length=space==order.npos?order.size():space+1;
+            spans[count++]={order.substr(0,length),!stock.known?Color::Text:
+                            remaining[n]-- > 0?Color::Ok:Color::Danger};
+            order.remove_prefix(length);
+        }
+        p.Spans(spans.data(),count,TextStyle::Value,{x+18,y+top,width-36,top},Align::Leading,false);
     }
     p.Line(24,954,1256,954,Color::Gold,2);
     if(stock.known) {
