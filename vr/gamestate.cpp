@@ -779,35 +779,19 @@ Inventory::IterationAction __cdecl CountRunes(const PluginContext*,const Items::
     }
     return Inventory::IterationAction::Continue;
 }
-// The SDK exposes the combined Items row by class ID. Locate its code
-// column using known rows, then verify the reverse lookup before using it.
 uint32_t GuideBaseCode(uint32_t id) {
-    using namespace DataTables;
-    if(!g_tables->getRow)return {};
-    RowView row{};row.structSize=RowViewSize;
-    if(g_tables->getRow(g_ctx,g_bank,TableId::Items,id,&row)!=DataTables::Result::Success||!row.row)return {};
-    static uint64_t revision=0;
+    // Resolve through the same public table lookup as the wishlist. The
+    // packed item row does not guarantee a readable FourCC field.
     static auto bank=g_bank;
-    static int offset=-1;
-    if(offset<0||revision!=row.revision||bank!=g_bank){
-        revision=row.revision;bank=g_bank;offset=-1;
-        uint32_t size=0;
-        const auto* probe=ItemRow(Four("r01 "),&size);
-        if(!probe)return {};
-        for(uint32_t i=0;i+4<=size;++i){
-            if(memcmp(probe+i,"r01 ",4))continue;
-            uint32_t otherSize=0;
-            const auto* other=ItemRow(Four("r02 "),&otherSize);
-            if(other&&i+4<=otherSize&&!memcmp(other+i,"r02 ",4)){offset=int(i);break;}
-        }
+    static std::map<uint32_t,uint32_t> codes;
+    if(bank!=g_bank){bank=g_bank;codes.clear();}
+    if(codes.empty())for(auto code:framevr::collection::BaseCodes()){
+        DataTables::RowView row{};row.structSize=DataTables::RowViewSize;
+        if(g_tables->findRowByCode(g_ctx,g_bank,DataTables::TableId::Items,code,&row)==DataTables::Result::Success)
+            codes.emplace(row.rowIndex,code);
     }
-    if(offset<0||uint32_t(offset)+4>row.rowSize)return {};
-    uint32_t code=0;
-    memcpy(&code,static_cast<const uint8_t*>(row.row)+offset,4);
-    RowView check{};check.structSize=RowViewSize;
-    if(g_tables->findRowByCode(g_ctx,g_bank,TableId::Items,code,&check)!=DataTables::Result::Success||
-       check.rowIndex!=id)return {};
-    return code;
+    const auto it=codes.find(id);
+    return it==codes.end()?0:it->second;
 }
 
 const GameRuleService* guideRules=nullptr;
@@ -912,12 +896,13 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     if(player!=session) {
         session=player;classes={};stock={};next=0;guide::Publish({});guide::PublishWishes(nullptr);
     }
-    const bool ground=!g_menu.load();
+    const bool ground=!g_menu.load()&&!guide::Hover(now,false);
     const auto target=guide::Hover(now,ground);
     const bool candidate=(target&0x80000000u)!=0;
     const auto id=uint32_t(target)&0x1fffffffu;
     const bool completed=!candidate&&(target&0x40000000u);
-    const int sockets=candidate||completed?0:int(target>>32);
+    const bool lookupSockets=!candidate&&!completed&&(target&0x20000000u);
+    const int sockets=candidate||completed||lookupSockets?0:int(target>>32);
     const bool browsing=guide::browsing.load();
     const auto pins=guide::Pinned();
     const bool tracking=!pins.ids.empty();
@@ -935,7 +920,7 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     const bool rune=id&&found!=classes.end();
     static bool wasGround=false;
     static uint64_t retry=0;
-    const bool incomplete=(completed&&stock.evaluation.name.empty())||(stock.quality&&!stock.itemLevel);
+    const bool incomplete=(!rune&&(candidate||sockets||lookupSockets)&&stock.types.empty())||(completed&&stock.evaluation.name.empty())||(stock.quality&&!stock.itemLevel);
     if(stock.target!=target||ground!=wasGround||(incomplete&&now>=retry)){
         stock.target=target;stock.itemClass=id;wasGround=ground;retry=now+1000;
         stock.evaluation={};stock.rune=stock.sockets=0;
@@ -943,6 +928,12 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         if(completed){
             const auto item=GuideItem(ctx,player,id,uint32_t(target>>32),ground);
             if(item.handle)stock.evaluation=guide::rolls::Evaluate(ctx,g_items,item);
+        }else if(!rune&&lookupSockets){
+            const auto item=GuideItem(ctx,player,id,uint32_t(target>>32),ground);
+            if(item.handle&&item.socketCount&&item.socketCount<=6){
+                stock.sockets=int(item.socketCount);
+                stock.types=framevr::collection::ItemTypeChain(item.code);
+            }
         }else if(!rune&&(sockets||candidate)){
             const auto code=GuideBaseCode(id);
             if(sockets)stock.types=framevr::collection::ItemTypeChain(code);
@@ -967,7 +958,8 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
                 stock.known=false;
         }
     }
-    stock.itemClass=id;stock.sockets=sockets;
+    stock.itemClass=id;
+    if(!lookupSockets)stock.sockets=sockets;
     stock.rune=sockets||!id||found==classes.end()?0:int(found-classes.begin());
     if(tracking)UpdateWishlist(stock,pins);
     guide::Publish(stock);

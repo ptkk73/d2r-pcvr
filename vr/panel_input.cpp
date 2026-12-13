@@ -204,15 +204,16 @@ void OnItemTooltip(uintptr_t widget,uintptr_t item) {
     const bool hover=ItemHoverActive();
     const bool under=!item||!hover||!widgetHovered||widgetHovered(widget);
     const bool ready=item&&hover&&under&&tooltipDwell.Ready(widget,item,now,tooltipTiming.load(),hoverGeneration.load());
-    item=framevr::panels::ItemTooltipItem(item,hover,under,Owns(),ready);   // "nothing here" always reaches the game
-    if(item){++statTipShown;itemTooltipShownAt.store(now);}
-    if(item&&under) {
+    // Capture the pointed item even while the native comparison is waiting for dwell.
+    if(item&&under&&(hover||!Owns())) {
         uint32_t unit[3]{};
         if(framevr::ReadMemory(unit,reinterpret_cast<const void*>(item),sizeof unit)&&unit[0]==4) {
             framevr::runeguide::hoveredTarget.store(framevr::runeguide::Target(item,unit[1],unit[2]));
             framevr::runeguide::hoveredAt.store(now);
         }
     }
+    item=framevr::panels::ItemTooltipItem(item,hover,under,Owns(),ready);   // "nothing here" always reaches the game
+    if(item){++statTipShown;itemTooltipShownAt.store(now);}
     originalItemTooltip(widget,item);
 }
 int OnKey(int key) {

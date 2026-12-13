@@ -22,7 +22,7 @@ inline uint64_t Hover(uint64_t now,bool ground) {
         return at&&now>=at&&now-at<300?groundTarget.load():0;
     }
     const auto at=hoveredAt.load();
-    return at&&now>=at&&now-at<250?hoveredTarget.load():0;
+    return at&&(now<at||now-at<500)?hoveredTarget.load():0;
 }
 struct Pins {
     uint64_t profile=0;
@@ -93,6 +93,7 @@ struct Snapshot {
     Pins pinned;
     int rune=0,sockets=0;
     std::string types;
+    bool interactive=false;
     bool Preview()const{return rune||!types.empty()||!evaluation.name.empty();}
     std::array<int,34> counts{};
     std::array<int,35> gems{};
