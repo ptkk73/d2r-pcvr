@@ -352,12 +352,13 @@ inline constexpr Option VitalsLocationOptions[]={
     {3,"Off","Not shown on your hand."},
 };
 // map_top_down 0-3 (MapViewTopDown, MapViewFull): the corner minimap or the game's full map.
-// Merc stance (companionai::MercStance), [gameplay] companion_stance 0 - 3.
+// Merc stance (companionai::MercStance), [gameplay] companion_stance 0 - 4.
 inline constexpr Option MercStanceOptions[]={
-    {0,"Balanced","The game's own fighting, and it steps in front of monsters coming at you. The default."},
-    {1,"Defensive","Stays at your side and fights only monsters within about 4 m of you, or right next to it."},
-    {2,"Aggressive","Spots monsters from further away and hunts the nearest one within about 8 m of you."},
-    {3,"Passive","Stays at your side and fights only monsters right next to it."},
+    {0,"Balanced","Smarter mercenary as it is: fights what the game picks and steps in front of monsters coming at you. The default."},
+    {1,"Defensive","Bodyguard: attacks only monsters within 4 m of you or within 1.4 m of it, ignores the rest, and walks back to your side past 3 m."},
+    {2,"Aggressive","Hunter: spots monsters about twice as far and charges the nearest one in sight within 8 m of you. No stepping in front of you."},
+    {3,"Passive","Escort: never starts a fight. Stays within 2.4 m of you and hits back only at monsters within 1.4 m of it. For running past packs."},
+    {4,"Meat shield","For a weak merc: drops any fight past 2.4 m from you and runs back, stands 1 m out between you and the nearest monster, hits only what is on it."},
 };
 inline constexpr Option AllyHealthOptions[]={
     {0,"Off","Hide ally health bars."},{1,"Wrist","Names and live health beside the wrist map."},
@@ -574,7 +575,7 @@ inline constexpr Override Overrides[]={
      .help="Point at your mercenary, hold Grip and pull Trigger, aim and let go: hold ground, prioritize monsters, or regroup.",
      .beside=true,.besideLabel="Commands"},
     {.id="gameplay.companion_stance",.page=View::Monsters,.section="Mercenary",.kind=RowKind::Choice,.label="Merc stance",
-     .help="How your mercenary fights when you give it no command: Balanced, Defensive, Aggressive or Passive.",
+     .help="What your mercenary attacks and how close it stays when you give no command. Builds on Smarter mercenary; hidden while that is off.",
      FRAMEVR_OPTIONS(MercStanceOptions)},
     // Mercenary potion assistance, independent of class and outline settings (#424, RobinHeggelund).
     {.id="gameplay.merc_potion_assist",.page=View::Monsters,.section="Mercenary",.kind=RowKind::Toggle,.label="Merc potion throw autoaim",

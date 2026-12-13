@@ -63,7 +63,7 @@ static const GoldenRow Golden[]={
     {"gameplay.enemy_sight_pct",View::Monsters,0,content::RowKind::Slider,"Monster sight range",0,0},
     {"gameplay.companion_ai",View::Monsters,1,content::RowKind::Toggle,"Smarter mercenary",0,0},
     {"gameplay.companion_tactical_commands",View::Monsters,1,content::RowKind::Toggle,"Tactical commands",0,0},
-    {"gameplay.companion_stance",View::Monsters,1,content::RowKind::Choice,"Merc stance",4,0},   // companionai::MercStance
+    {"gameplay.companion_stance",View::Monsters,1,content::RowKind::Choice,"Merc stance",5,0},   // companionai::MercStance
     {"gameplay.merc_potion_assist",View::Monsters,1,content::RowKind::Toggle,"Merc potion throw autoaim",0,0},   // #424
     {"gameplay.summon_range_multiplier",View::Monsters,2,content::RowKind::Slider,"Summon range",0,0},   // #426
     {"interactions.bottle_physics",View::Physics,0,content::RowKind::Toggle,"Roll and break bottles",0,0},

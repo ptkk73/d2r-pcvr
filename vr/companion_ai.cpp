@@ -1991,10 +1991,21 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
     }
     g_stanceSeekTargetId.store(0, std::memory_order_relaxed);
     static uint64_t s_lastStanceRegroupMs = 0;
-    if (g_activePeelTargetId.load(std::memory_order_relaxed) == 0 &&
-        framevr::companionai::StanceShouldRegroup(stance, compPos, plyrPos, animMode, nowMs, s_lastStanceRegroupMs)) {
-        const auto spot = framevr::companionai::CalculateFormationAnchor(
-            plyrPos, g_cachedForwardX.load(), g_cachedForwardY.load(), arch);
+    auto spot = framevr::companionai::CalculateFormationAnchor(
+        plyrPos, g_cachedForwardX.load(), g_cachedForwardY.load(), arch);
+    bool regroup = framevr::companionai::StanceShouldRegroup(stance, compPos, plyrPos, animMode, nowMs, s_lastStanceRegroupMs);
+    if (stance == framevr::companionai::MercStance::MeatShield) {
+        // Between you and the nearest monster, ~1 m out; beside you, it steps over when off its spot
+        melee::Hostile nearest[1]{};
+        const bool hasThreat = melee::HostilesAround(nearest, 1, framevr::companionai::MeatShieldGuardRadius,
+            plyrPos.x, plyrPos.y, hireling) > 0;
+        spot = framevr::companionai::MeatShieldSpot(plyrPos, { nearest[0].x, nearest[0].y }, hasThreat, spot);
+        if (!regroup && hasThreat && !framevr::companionai::IsCombatMode(animMode) &&
+            std::hypot(compPos.x - spot.x, compPos.y - spot.y) > framevr::companionai::MeatShieldSpotDeadband &&
+            (!s_lastStanceRegroupMs || nowMs - s_lastStanceRegroupMs >= framevr::companionai::StanceRegroupIntervalMs))
+            regroup = true;
+    }
+    if (g_activePeelTargetId.load(std::memory_order_relaxed) == 0 && regroup) {
         const int targetX = int(std::round(spot.x));
         const int targetY = int(std::round(spot.y));
         s_lastStanceRegroupMs = nowMs;
@@ -2433,7 +2444,20 @@ bool TryOverrideCombatTarget(uintptr_t game, uintptr_t unit, uintptr_t& outTarge
         }
     }
 
-    // 3. Aggressive stance: the quarry the tick picked among the monsters around you
+    // 3. Meat shield beyond its leash: no target at all, so it breaks off and comes back
+    {
+        const auto stance = framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed));
+        const float px = g_lastPlayerPosX.load(std::memory_order_relaxed);
+        const float py = g_lastPlayerPosY.load(std::memory_order_relaxed);
+        float cx = 0.0f, cy = 0.0f;
+        if (stance == framevr::companionai::MercStance::MeatShield && (px != 0.0f || py != 0.0f) &&
+            ReadPosition(unit, cx, cy) && framevr::companionai::StanceDisengages(stance, { cx, cy }, { px, py })) {
+            outTarget = 0;
+            return true;
+        }
+    }
+
+    // 3b. Aggressive stance: the quarry the tick picked among the monsters around you
     if (const uint32_t seekId = g_stanceSeekTargetId.load(std::memory_order_relaxed)) {
         uintptr_t enemy = melee::ServerUnit(game, 1, seekId);
         if (enemy) {
@@ -2517,7 +2541,8 @@ uintptr_t FilterNativeCombatTarget(uintptr_t game, uintptr_t unit, uintptr_t can
     // No tactical command: the merc stance decides (Balanced and Aggressive take the game's pick).
     if (!active) {
         const auto stance = framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed));
-        if (stance != framevr::companionai::MercStance::Defensive && stance != framevr::companionai::MercStance::Passive)
+        if (stance != framevr::companionai::MercStance::Defensive && stance != framevr::companionai::MercStance::Passive &&
+            stance != framevr::companionai::MercStance::MeatShield)
             return candidateTarget;
         float cx = 0.0f, cy = 0.0f, tx = 0.0f, ty = 0.0f;
         if (!ReadPosition(unit, cx, cy) || !ReadPosition(candidateTarget, tx, ty)) return candidateTarget;

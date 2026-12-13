@@ -1560,7 +1560,8 @@ int main() {
         assert(MercStanceFromSetting(1.0f) == MercStance::Defensive);
         assert(MercStanceFromSetting(2.0f) == MercStance::Aggressive);
         assert(MercStanceFromSetting(3.0f) == MercStance::Passive);
-        assert(MercStanceFromSetting(4.0f) == MercStance::Balanced);
+        assert(MercStanceFromSetting(4.0f) == MercStance::MeatShield);
+        assert(MercStanceFromSetting(5.0f) == MercStance::Balanced);
         assert(MercStanceFromSetting(-1.0f) == MercStance::Balanced);
         assert(MercStanceFromSetting(NAN) == MercStance::Balanced);
 
@@ -1581,6 +1582,28 @@ int main() {
         assert(StanceAllowsTarget(MercStance::Defensive, merc, player, farAway, false));   // you unknown: no veto
         assert(StanceAllowsTarget(MercStance::Defensive, merc, player, atMerc, true));
         assert(!StanceAllowsTarget(MercStance::Passive, merc, player, nearPlayer, true));
+        assert(StanceDetectRange(MercStance::MeatShield, 37) == DefaultDetectRange);
+        assert(StanceAllowsTarget(MercStance::MeatShield, merc, player, atMerc, true));          // beside you, on it
+        assert(!StanceAllowsTarget(MercStance::MeatShield, merc, player, nearPlayer, true));     // not on it
+        assert(!StanceAllowsTarget(MercStance::MeatShield, Vec2{ 100.0f, 108.0f }, player,
+                                   Vec2{ 100.0f, 109.0f }, true));                              // on it, but 8 from you
+        assert(!StancePeels(MercStance::MeatShield));
+        assert(!StanceDisengages(MercStance::MeatShield, merc, player));                       // 4 from you
+        assert(StanceDisengages(MercStance::MeatShield, Vec2{ 100.0f, 107.0f }, player));      // 7 from you
+        assert(!StanceDisengages(MercStance::Passive, Vec2{ 100.0f, 107.0f }, player));
+        assert(StanceShouldRegroup(MercStance::MeatShield, Vec2{ 100.0f, 107.0f }, player, 4, 1000, 0));   // even mid-swing
+        assert(StanceShouldRegroup(MercStance::MeatShield, Vec2{ 100.0f, 107.0f }, player, 3, 1000, 0));   // or struck
+        {
+            const Vec2 anchor{ 102.0f, 98.0f };   // 2.8 from you: inside the rest distance, kept
+            const Vec2 spot = MeatShieldSpot(player, Vec2{ 100.0f, 108.0f }, true, anchor);
+            assert(std::fabs(spot.x - 100.0f) < 1e-4f && std::fabs(spot.y - 102.5f) < 1e-4f);
+            const Vec2 none = MeatShieldSpot(player, Vec2{ 100.0f, 108.0f }, false, anchor);
+            assert(none.x == anchor.x && none.y == anchor.y);
+            const Vec2 far = MeatShieldSpot(player, Vec2{ 100.0f, 130.0f }, true, anchor);
+            assert(far.x == anchor.x && far.y == anchor.y);
+            const Vec2 pulled = MeatShieldSpot(player, Vec2{}, false, Vec2{ 106.0f, 100.0f });   // 6 out: pulled to 3
+            assert(std::fabs(pulled.x - 103.0f) < 1e-4f && std::fabs(pulled.y - 100.0f) < 1e-4f);
+        }
         assert(StanceAllowsTarget(MercStance::Passive, merc, player, atMerc, true));   // self-defense
 
         assert(StancePeels(MercStance::Balanced) && StancePeels(MercStance::Defensive));
@@ -1671,6 +1694,23 @@ int main() {
         assert(quarry == enemy);
         companionai::g_stanceSeekTargetId.store(778);   // a different unit at that slot: not taken
         assert(!companionai::TryOverrideCombatTarget(0x20000, merc, quarry));
+        // Meat shield: far from you it takes no target at all, so it breaks off
+        companionai::ConfigureStance(framevr::companionai::MercStance::MeatShield);
+        mercPath[1] = 100;
+        mercPath[3] = 108;   // 8 from you
+        quarry = 0x99999;
+        assert(companionai::TryOverrideCombatTarget(0x20000, merc, quarry));
+        assert(quarry == 0);
+        mercPath[1] = 104;
+        mercPath[3] = 100;   // 4 from you: the game's pick goes to the filter
+        assert(!companionai::TryOverrideCombatTarget(0x20000, merc, quarry));
+        enemyPath[1] = 106;
+        enemyPath[3] = 100;
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == enemy);
+        enemyPath[1] = 100;
+        enemyPath[3] = 108;
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == 0);
+
         // Changing the stance forgets the quarry
         companionai::g_stanceSeekTargetId.store(777);
         companionai::ConfigureStance(framevr::companionai::MercStance::Balanced);

@@ -1300,14 +1300,15 @@ inline bool RestoreHirelingBaselines(std::span<uint8_t> table, size_t rowCount, 
 // Merc stance ([gameplay] companion_stance, VR Settings > Gameplay > Monsters > Mercenary): how the
 // mercenary fights while no tactical command is active. A tactical command and the low-life retreat
 // always come first. Balanced is the mod's behavior from before stances, so it is the default.
-// Values are the ini's: 0 Balanced, 1 Defensive, 2 Aggressive, 3 Passive.
+// Values are the ini's: 0 Balanced, 1 Defensive, 2 Aggressive, 3 Passive, 4 Meat shield.
 enum class MercStance : uint8_t {
     Balanced = 0,    // the game's own picks, with the bodyguard peel
     Defensive = 1,   // fights only what is near you or on it; stays at your side
     Aggressive = 2,  // sees further and hunts the monsters around you
     Passive = 3,     // fights only what is next to it; stays at your side
+    MeatShield = 4,  // a weak mercenary: never stays in a fight away from you, stands between you and the nearest monster
 };
-inline constexpr int MercStanceCount = 4;
+inline constexpr int MercStanceCount = 5;
 
 inline MercStance MercStanceFromSetting(float value) noexcept {
     if (!std::isfinite(value)) return MercStance::Balanced;
@@ -1321,6 +1322,7 @@ inline constexpr const char* MercStanceName(MercStance s) noexcept {
         case MercStance::Defensive:  return "Defensive";
         case MercStance::Aggressive: return "Aggressive";
         case MercStance::Passive:    return "Passive";
+        case MercStance::MeatShield: return "Meat shield";
         default:                     return "Unknown";
     }
 }
@@ -1332,6 +1334,9 @@ inline constexpr float DefensiveRegroupDistance = 8.0f;  // ~3.2 m: Defensive wa
 inline constexpr float PassiveRegroupDistance = 6.0f;    // ~2.4 m: Passive keeps closer
 inline constexpr float AggressiveSeekRadius = 20.0f;     // ~8 m around you: Aggressive hunts inside it
 inline constexpr uint64_t StanceRegroupIntervalMs = 600; // at most one regroup walk this often
+inline constexpr float MeatShieldLeash = 6.0f;           // ~2.4 m: Meat shield drops any fight and comes back beyond it
+inline constexpr float MeatShieldGuardRadius = 10.0f;    // ~4 m: it stands between you and the nearest monster inside it
+inline constexpr float MeatShieldStandOff = 2.5f;        // ~1 m out from you toward that monster
 
 // The game's detection range for hirelings under a stance: Aggressive spots monsters as far as the
 // engine allows, Defensive and Passive keep the game's own, Balanced keeps what it had (balancedRange).
@@ -1339,13 +1344,17 @@ inline int StanceDetectRange(MercStance s, int balancedRange) noexcept {
     switch (s) {
         case MercStance::Aggressive: return MaxDetectRange;
         case MercStance::Defensive:
-        case MercStance::Passive:    return DefaultDetectRange;
+        case MercStance::Passive:
+        case MercStance::MeatShield: return DefaultDetectRange;
         default:                     return balancedRange;
     }
 }
 
 // May the mercenary take this monster as its target? playerKnown false: your position is not known yet.
 inline bool StanceAllowsTarget(MercStance s, Vec2 merc, Vec2 player, Vec2 target, bool playerKnown) noexcept {
+    if (s == MercStance::MeatShield)   // only beside you, and only what is on it
+        return std::hypot(target.x - merc.x, target.y - merc.y) <= StanceSelfDefenseRadius &&
+               (!playerKnown || std::hypot(merc.x - player.x, merc.y - player.y) <= MeatShieldLeash);
     if (std::hypot(target.x - merc.x, target.y - merc.y) <= StanceSelfDefenseRadius) return true;
     switch (s) {
         case MercStance::Defensive:
@@ -1364,19 +1373,49 @@ inline constexpr bool StancePeels(MercStance s) noexcept {
 
 // How far from you the mercenary may be before the stance walks it back; 0: no regroup walk.
 inline constexpr float StanceRegroupDistance(MercStance s) noexcept {
-    return s == MercStance::Defensive ? DefensiveRegroupDistance
-         : s == MercStance::Passive   ? PassiveRegroupDistance
+    return s == MercStance::Defensive  ? DefensiveRegroupDistance
+         : s == MercStance::Passive    ? PassiveRegroupDistance
+         : s == MercStance::MeatShield ? MeatShieldLeash
          : 0.0f;
 }
 
-// Walk the mercenary back to your side now? Not while it attacks or is struck (animMode 3).
+// Meat shield breaks off: past its leash it drops its target and walks back, mid-swing or struck alike.
+inline bool StanceDisengages(MercStance s, Vec2 merc, Vec2 player) noexcept {
+    return s == MercStance::MeatShield && std::hypot(merc.x - player.x, merc.y - player.y) > MeatShieldLeash;
+}
+
+// Walk the mercenary back to your side now? Defensive and Passive not while it attacks or is struck
+// (animMode 3); Meat shield always.
 inline bool StanceShouldRegroup(MercStance s, Vec2 merc, Vec2 player, uint32_t animMode,
                                 uint64_t nowMs, uint64_t lastRegroupMs) noexcept {
     const float limit = StanceRegroupDistance(s);
-    if (limit <= 0.0f || IsCombatMode(animMode) || animMode == 3) return false;
+    if (limit <= 0.0f) return false;
+    if (s != MercStance::MeatShield && (IsCombatMode(animMode) || animMode == 3)) return false;
     if (lastRegroupMs && nowMs - lastRegroupMs < StanceRegroupIntervalMs) return false;
     return std::hypot(merc.x - player.x, merc.y - player.y) > limit;
 }
+
+// Where Meat shield stands: ~1 m out from you toward the nearest monster within MeatShieldGuardRadius of
+// you (hasThreat), else toward its usual place at your front flank (anchor), pulled in to ~1.2 m so the
+// spot sits well inside its leash.
+inline constexpr float MeatShieldRestDistance = 3.0f;
+inline Vec2 MeatShieldSpot(Vec2 player, Vec2 threat, bool hasThreat, Vec2 anchor) noexcept {
+    const auto rest = [&]() -> Vec2 {
+        const float ax = anchor.x - player.x, ay = anchor.y - player.y;
+        const float a = std::hypot(ax, ay);
+        if (a <= MeatShieldRestDistance || a < 1e-3f) return anchor;
+        return { player.x + ax / a * MeatShieldRestDistance, player.y + ay / a * MeatShieldRestDistance };
+    };
+    if (!hasThreat) return rest();
+    const float dx = threat.x - player.x, dy = threat.y - player.y;
+    const float d = std::hypot(dx, dy);
+    if (d < 1e-3f || d > MeatShieldGuardRadius) return rest();
+    const float out = std::min(MeatShieldStandOff, d * 0.5f);
+    return { player.x + dx / d * out, player.y + dy / d * out };
+}
+
+// Meat shield steps into place while beside you too, when it stands more than this from its spot.
+inline constexpr float MeatShieldSpotDeadband = 2.0f;
 
 struct SeekCandidate {
     uint32_t unitId = 0;
