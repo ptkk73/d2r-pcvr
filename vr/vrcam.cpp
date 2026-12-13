@@ -6487,7 +6487,7 @@ void Publish(uintptr_t item, bool tooFar, bool pointed) {
     }
     uint32_t itemClass=0;
     if(pointed&&Rd(item+4,itemClass)) {
-        framevr::runeguide::groundTarget.store(framevr::runeguide::Target(item,itemClass));
+        framevr::runeguide::groundTarget.store(framevr::runeguide::Target(item,itemClass,id));
         framevr::runeguide::groundAt.store(GetTickCount64());
     } else framevr::runeguide::groundAt.store(0);
     g_glowFar.store(tooFar);

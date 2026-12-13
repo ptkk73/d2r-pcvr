@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <array>
 
 #include "collection_model.h"
 
@@ -80,6 +81,7 @@ uint32_t RunewordRecordOf(const D2RL::Items::ItemInfo& item);
 // A base item's type and every type above it ("swor blde mele weap"), from the game's tables.
 std::string ItemTypeChain(uint32_t code);
 std::vector<uint32_t> BaseCodes();
+std::array<int,5> SocketLimits(uint32_t code);
 // The class an item's "+N to <class> Skills" names, or -1 (game or UI thread). A Hellfire Torch's
 // base code (TorchCode) takes its card by it.
 int      ItemClassSkills(uint64_t item);

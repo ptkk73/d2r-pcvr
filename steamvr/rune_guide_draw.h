@@ -317,7 +317,91 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
     }
 }
 
+inline void PaintPotential(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock){
+    using namespace settings::draw;
+    const auto& limits=stock.limits;
+    const int maximum=stock.maximum?stock.maximum:std::max({limits[0],limits[2],limits[4]});
+    const bool cube=stock.quality==2;
+    const auto category=collection::TypeNames(stock.types.substr(0,stock.types.find(' ')));
+    const std::string quality=stock.quality==3?"Superior":cube?"Normal":"Low quality";
+    p.Fill({0,0,1280,1024},Color::Gold);
+    p.Stone({4,4,1272,1016},Color::StashStone,.28f);
+    p.TextFit(category+"  /  Socket potential",TextStyle::Title,{32,12,840,58},Color::Gold);
+    p.TextFit(quality+(stock.itemLevel?"   /   ilvl "+std::to_string(stock.itemLevel):""),
+              TextStyle::Value,{876,12,370,58},Color::Text,Align::Trailing);
+    const auto larzuk=stock.maximum?std::to_string(maximum)+(maximum==1?" socket":" sockets"):
+        "ilvl 1-"+std::to_string(limits[1])+" = "+std::to_string(limits[0])+
+        "     /     "+std::to_string(limits[1]+1)+"-"+std::to_string(limits[3])+" = "+
+        std::to_string(limits[2])+"     /     "+std::to_string(limits[3]+1)+"+ = "+std::to_string(limits[4]);
+    p.TextFit("Larzuk",TextStyle::Strong,{32,76,178,50},Color::Gold);
+    p.TextFit(larzuk,TextStyle::Strong,{218,76,1028,50},Color::Text);
+    const auto fits=[&](const char* type){return collection::RunewordFits(stock.types,type);};
+    const char* ingredients=fits("tors")?"Tal + Thul + Perfect Topaz":fits("helm")?"Ral + Thul + Perfect Sapphire":
+                            fits("shld")?"Tal + Amn + Perfect Ruby":"Ral + Amn + Perfect Amethyst";
+    p.TextFit("Cube",TextStyle::Strong,{32,130,178,48},Color::Gold);
+    p.TextFit(cube?ingredients:"Unavailable for this quality. Only Larzuk can add sockets directly.",
+              TextStyle::Value,{218,130,1028,48},cube?Color::Text:Color::Warn);
+    // Rolls above the cap give the cap. A level-dependent drop gets a
+    // separate odds column for each distinct possible cap.
+    constexpr const char* odds[]={"-","16.7%","33.3%","50%","66.7%","83.3%","100%"};
+    int caps[3]{},columns=0;
+    for(int cap:{limits[0],limits[2],limits[4]}){
+        if(stock.maximum){caps[0]=maximum;columns=1;break;}
+        if(cap>0&&(!columns||caps[columns-1]!=cap))caps[columns++]=cap;
+    }
+    const float left=cube?146.f+columns*118.f:222.f;
+    p.TextFit("Sockets",TextStyle::Small,{30,190,115,48},Color::Gold);
+    if(cube)for(int j=0;j<columns;++j)
+        p.TextFit(columns==1?"Cube":("Cap "+std::to_string(caps[j])),TextStyle::Small,
+                  {142.f+j*118,190,118,48},Color::Gold,Align::Center);
+    p.TextFit(words.empty()?"Catalog unavailable":cube?"Runewords by socket count":"Runewords at Larzuk outcomes",
+              TextStyle::Value,{left+18,190,1220-left,48},Color::Gold);
+    struct Match {const Recipe* word;int missing;};
+    std::array<std::vector<Match>,7> groups;
+    for(const auto& word:words){
+        const auto n=word.sockets.size();
+        if(n&&n<=size_t(maximum)&&collection::RunewordFits(word.accepted,stock.types))
+            groups[n].push_back({&word,Missing(word.sockets,stock)});
+    }
+    const int across=columns==3&&cube?3:4;
+    const float width=(1250-left)/across;
+    int lines=0;
+    for(int n=1;n<=maximum;++n){
+        auto& group=groups[n];
+        if(!cube&&std::find(caps,caps+columns,n)==caps+columns)continue;
+        std::sort(group.begin(),group.end(),[](const Match& a,const Match& b){
+            return a.missing==b.missing?a.word->name<b.word->name:a.missing<b.missing;
+        });
+        lines+=std::max(1,(int(group.size())+across-1)/across);
+    }
+    const float step=std::min(86.f,660.f/std::max(1,lines));
+    float y=242;
+    for(int n=1;n<=maximum;++n){
+        if(!cube&&std::find(caps,caps+columns,n)==caps+columns)continue;
+        const auto& group=groups[n];
+        const float h=step*std::max(1,(int(group.size())+across-1)/across);
+        p.Fill({24,y,1232,h},Color::StashNiche,.84f);
+        p.TextFit(std::to_string(n),TextStyle::Strong,{30,y,112,h},n==stock.maximum?Color::Gold:Color::Text,Align::Center);
+        if(cube)for(int j=0;j<columns;++j){
+            const int rolls=n>caps[j]?0:n==caps[j]?7-n:1;
+            p.TextFit(odds[rolls],TextStyle::Small,{142.f+j*118,y,118,h},n==caps[j]?Color::Gold:Color::Text,Align::Center);
+        }
+        if(group.empty())p.TextFit("No matching runewords",TextStyle::Small,{left+18,y,700,h},Color::Quiet);
+        for(int i=0;i<int(group.size());++i)
+            p.TextFit(group[i].word->name,TextStyle::Value,{left+10+(i%across)*width,y+(i/across)*step,width-14,step},
+                      Status(group[i].missing));
+        y+=h+7;
+    }
+    p.Line(24,944,1256,944,Color::Gold,2);
+    if(stock.known){
+        p.TextFit("Ready",TextStyle::Strong,{32,954,390,58},Color::Ok,Align::Center);
+        p.TextFit("Missing one",TextStyle::Strong,{430,954,420,58},Color::Gold,Align::Center);
+        p.TextFit("Missing 2+",TextStyle::Strong,{860,954,390,58},Color::Danger,Align::Center);
+    }else p.TextFit("Rune counts unavailable",TextStyle::Value,{32,954,1216,58},Color::Warn,Align::Center);
+}
+
 inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock) {
+    if(stock.quality){PaintPotential(p,words,stock);return;}
     using namespace settings::draw;
     struct Row {const Recipe* word;int missing;};
     std::vector<Row> rows;

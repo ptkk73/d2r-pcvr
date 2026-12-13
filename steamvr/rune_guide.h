@@ -57,7 +57,10 @@ inline void PublishWishes(std::shared_ptr<const Wishlist> value){
 }
 struct Snapshot {
     uint64_t session=0;
+    uint64_t target=0;
     uint32_t itemClass=0;
+    int quality=0,itemLevel=0,maximum=0;
+    std::array<int,5> limits{}; // caps and inclusive thresholds: cap, level, cap, level, cap
     Pins pinned;
     int rune=0,sockets=0;
     std::string types;
@@ -73,16 +76,22 @@ inline void Publish(const Snapshot& value) {
     shown=value;
 }
 inline Snapshot Stock(uint64_t session) {
-    std::lock_guard lock(guard);
-    auto stock=session&&shown.session==session?shown:Snapshot{};
+    Snapshot stock;
+    {
+        std::lock_guard lock(guard);
+        if(session&&shown.session==session){
+            stock.session=session;
+            stock.counts=shown.counts;
+            stock.known=shown.known;
+        }
+    }
     stock.pinned=Pinned();
-    stock.itemClass=0;stock.rune=stock.sockets=0;stock.types.clear();
     return stock;
 }
 inline Snapshot Current(uint64_t session,uint64_t now,bool ground) {
     const auto id=Hover(now,ground);
     if(!session||!id)return {};
     std::lock_guard lock(guard);
-    return shown.session==session&&shown.itemClass==uint32_t(id)&&shown.sockets==int(id>>32)?shown:Snapshot{};
+    return shown.session==session&&shown.target==id?shown:Snapshot{};
 }
 }

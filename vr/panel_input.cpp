@@ -178,7 +178,7 @@ void OnItemTooltip(uintptr_t widget,uintptr_t item) {
     if(item&&under) {
         uint32_t unit[3]{};
         if(framevr::ReadMemory(unit,reinterpret_cast<const void*>(item),sizeof unit)&&unit[0]==4) {
-            framevr::runeguide::hoveredTarget.store(framevr::runeguide::Target(item,unit[1]));
+            framevr::runeguide::hoveredTarget.store(framevr::runeguide::Target(item,unit[1],unit[2]));
             framevr::runeguide::hoveredAt.store(now);
         }
     }
