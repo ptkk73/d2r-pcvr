@@ -64,6 +64,8 @@
 #ifdef D2RVR_NATIVE_OPENXR
 #include "logging.h"
 #include "panel_input.h"
+#include "rune_guide.h"
+#include "loot_beams.h"
 #include "render_resolution.h"
 #include "active_effects.h"
 #include "settings_menu.h"
@@ -752,6 +754,56 @@ void ProbeStashWidgets(const PluginContext* ctx) {
     if (line != last) { last = line; Log(line.c_str()); }
 }
 
+#ifdef D2RVR_NATIVE_OPENXR
+Inventory::IterationAction __cdecl CountRunes(const PluginContext*,const Items::ItemInfo* item,void* data) noexcept {
+    if(item) {
+        const int rune=framevr::lootbeams::RuneNumber(item->code);
+        if(rune) {
+            auto& count=static_cast<framevr::runeguide::Snapshot*>(data)->counts[rune];
+            // Recipes have at most six sockets. Keep native stack quantities.
+            count+=std::clamp(int(item->quantity),1,6);
+        }
+    }
+    return Inventory::IterationAction::Continue;
+}
+void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
+    namespace guide=framevr::runeguide;
+    static PlayerHandle session=InvalidPlayerHandle;
+    static uint64_t next=0;
+    static std::array<uint32_t,34> classes{};
+    static guide::Snapshot stock;
+    if(player!=session) {
+        session=player;classes={};stock={};next=0;guide::Publish({});
+    }
+    const auto id=guide::Hover(now,!g_menu.load());
+    if(!id||player==InvalidPlayerHandle||!g_inventory||!g_tables||!g_tables->findRowByCode||!g_inventory->forEachInventoryItem)return;
+    if(!classes[1]) {
+        for(int i=1;i<=33;++i) {
+            DataTables::RowView row{};row.structSize=DataTables::RowViewSize;
+            const auto code=DataTables::MakeFourCC('r',char('0'+i/10),char('0'+i%10),' ');
+            if(g_tables->findRowByCode(ctx,g_bank,DataTables::TableId::Items,code,&row)==DataTables::Result::Success)
+                classes[i]=row.rowIndex;
+        }
+    }
+    const auto found=std::find(classes.begin()+1,classes.end(),id);
+    if(found==classes.end())return;
+    if(now>=next) {
+        next=now+500;
+        stock={};stock.session=player;
+        Inventory::ItemFilter filter{};filter.structSize=Inventory::ItemFilterSize;
+        using C=Items::ItemContainer;
+        stock.known=true;
+        for(auto container:{C::Inventory,C::PersonalStash,C::SharedStash}) {
+            filter.containerMask=Items::ContainerBit(container);
+            if(g_inventory->forEachInventoryItem(ctx,player,&filter,&CountRunes,&stock)!=Inventory::Result::Success)
+                stock.known=false;
+        }
+    }
+    stock.itemClass=id;stock.rune=int(found-classes.begin());
+    guide::Publish(stock);
+}
+#endif
+
 // On the UI thread: the two hands of the active set.
 void QueueMenuSurvey(const char* panel);   // below: the menu survey
 void RunMenuSurvey();
@@ -773,6 +825,7 @@ void __cdecl ReadItems(const PluginContext* ctx, void* token) noexcept {
     ProbeStashWidgets(ctx);
     RunMenuSurvey();
 #ifdef D2RVR_NATIVE_OPENXR
+    ReadRuneGuide(ctx,havePlayer?player:InvalidPlayerHandle,GetTickCount64());
     respec::Poll();   // Reset Skills & Stats: the minted token's native use (respec.cpp)
     panelinput::MaintainWorldController(havePlayer,g_menu.load()!=0);
     MaintainToolbar(ctx);

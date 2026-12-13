@@ -6,6 +6,8 @@
 #include <cstring>
 #include <utility>
 #include "panel_input.h"
+#include "memory.h"
+#include "rune_guide.h"
 #include "panel_input_mode.h"
 #include "render_resolution.h"
 #include "sigscan.h"
@@ -172,6 +174,13 @@ void OnItemTooltip(uintptr_t widget,uintptr_t item) {
     const bool ready=item&&hover&&under&&tooltipDwell.Ready(widget,item,now,tooltipTiming.load(),hoverGeneration.load());
     item=framevr::panels::ItemTooltipItem(item,hover,under,Owns(),ready);   // "nothing here" always reaches the game
     if(item){++statTipShown;itemTooltipShownAt.store(now);}
+    if(item&&under) {
+        uint32_t unit[3]{};
+        if(framevr::ReadMemory(unit,reinterpret_cast<const void*>(item),sizeof unit)&&unit[0]==4) {
+            framevr::runeguide::hoveredClass.store(unit[1]);
+            framevr::runeguide::hoveredAt.store(now);
+        }
+    }
     originalItemTooltip(widget,item);
 }
 int OnKey(int key) {
@@ -417,7 +426,7 @@ void Typed(uintptr_t extra){
 }
 void UseController(){pointerFocus=false;ItemHover(false);}
 void ItemHover(bool active,bool hit,bool dragging){
-    if(!active||!hit||dragging)++hoverGeneration;
+    if(!active||!hit||dragging){++hoverGeneration;framevr::runeguide::hoveredAt.store(0);}
     tooltipTiming=int(vrsettings::Read().values[framevr::settings::TooltipTiming]);
     itemHover.Update(GetTickCount64(),active,hit,dragging);
 }

@@ -133,6 +133,7 @@
 #include "stash_buttons.h"
 #include "collection_tab_button.h"
 #include "collection_draw.h"
+#include "rune_guide_draw.h"
 #include "collection_ui_image.h"
 #include "collection_art.h"
 #include "collection_pointer.h"
@@ -711,6 +712,8 @@ struct CollectionPaintJob {
     std::string tooltipRanges;   // the same item's possible ranges, for a found entry
     int uiW = 0, uiH = 0;        // the page's rectangle in the game's UI image (variant B); 0: none
     collection::draw::Carried carried;   // the item in the hand, at the laser
+    std::shared_ptr<const runeguide::Recipes> recipes;
+    runeguide::Snapshot runes;
     collection::draw::InventoryTip inventory;   // the inventory item under the laser (its card at the page's edge)
 };
 struct CollectionPainted {
@@ -738,7 +741,8 @@ LatestWorker<CollectionPaintJob,CollectionPainted> collectionPainter([](const Co
     if(!painter)painter=std::make_unique<settings::draw::Painter>();
     if(!painter->Ready())return CollectionPainted{{},painter->Error(),0.0};
     if(!painter->Begin())return CollectionPainted{{},painter->Error(),0.0};
-    collection::draw::Paint(*painter,job.library,job.view,CollectionIcon,job.tooltip,job.tooltipRanges,job.carried,job.inventory);
+    if(job.recipes)runeguide::Paint(*painter,*job.recipes,job.runes);
+    else collection::draw::Paint(*painter,job.library,job.view,CollectionIcon,job.tooltip,job.tooltipRanges,job.carried,job.inventory);
     CollectionPainted out{painter->End(),{},0.0};
     if(job.uiW>0&&job.uiH>0&&!out.pixels.empty()) {   // variant B: ready for the UI image, off the render thread
         out.ui=collection::uiimage::Convert(out.pixels,panelatlas::Collection.w,int(collection::panel::CanvasWidth),
@@ -4393,7 +4397,7 @@ void RequestCollectionPaint(bool force=false) {
     collectionRequestAt=GetTickCount64();   // for the "reached the atlas N ms after the click" report
     collectionPaintRequest=collectionPainter.Submit({collection::TabLibrary(),collection::TabView(),
         noRoom?std::string("No room in your inventory\n")+answer.text:answer.text,answer.ranges,
-        collectionInUi.load()?collectionUiW:0,collectionInUi.load()?collectionUiH:0,collectionCarried,InventoryTipOf(inventoryAnswer)});
+        collectionInUi.load()?collectionUiW:0,collectionInUi.load()?collectionUiH:0,collectionCarried,{},{},InventoryTipOf(inventoryAnswer)});
     if(!collectionPaintRequest){
         static ULONGLONG reportAt=0;const auto now=GetTickCount64();
         if(now>=reportAt){Say("Frame collection: the background painter did not take the request");reportAt=now+5000;}
@@ -10860,6 +10864,29 @@ void EndPair() {
     // clicks or its laser (bearstonem's review of #608, point 2).
     if(collection::TabWanted()&&!gamestate::StashButtonsShown()){collection::TabSetWanted(false);Say("Frame collection: no stash up - the page put away");}
     collectionOpen=collection::TabWanted();
+    // The guide borrows the Collection atlas only while that page is closed.
+    // Drop obsolete worker IDs on transitions so neither panel displays the other's image.
+    static runeguide::Snapshot requestedGuide;
+    const bool groundGuide=headSpace&&!spatialMode&&!panelMode&&!blackMenu&&inWorld&&inWorld()&&
+        !interactionOutput.wheel&&!bodyCalibration.Active()&&!campfirePointer.load()&&!gamestate::MenuOpen();
+    const auto guide=layer&&(groundGuide||(spatialMode&&SurfacePlaced()))&&!collectionOpen&&!settingsModel.open&&
+        !journalMode&&!chatShown&&!gamestate::CursorItemHeld()?
+        runeguide::Current(gamestate::LocalPlayer(),GetTickCount64(),groundGuide):runeguide::Snapshot{};
+    if(guide!=requestedGuide) {
+        collectionPaintRequest=0;
+        collectionImageReady=false;
+        requestedGuide=guide;
+    }
+    if(guide.rune) {
+        if(!collectionImageReady&&!collectionPaintRequest&&!collectionAtlasPending) {
+            static const auto recipes=std::make_shared<const runeguide::Recipes>(
+                runeguide::Catalog(collection::TabLibrary()));
+            CollectionPaintJob job{};
+            job.recipes=recipes;job.runes=guide;
+            collectionPaintRequest=collectionPainter.Submit(std::move(job));
+        }
+        TakeCollectionPicture();
+    }
     collectionView=collection::TabView();
     if(collectionOpen!=collectionWasOpen){
         Say(collectionOpen?"Frame collection: the panel is asked for":"Frame collection: the panel is put away");
@@ -10915,6 +10942,22 @@ void EndPair() {
     if(collectionOnScreen!=collectionWasOnScreen){
         Say(collectionOnScreen?"Frame collection: the panel is on screen (its quad is submitted)":"Frame collection: the panel is off screen");
         collectionWasOnScreen=collectionOnScreen;
+    }
+    if(guide.rune&&collectionImageReady&&!collectionAtlasPending&&count<contentLimit) {
+        if(groundGuide) {
+            motionQuad(collectionPanel,XrPose({{.36f,.04f,-.89f},math::Yaw(-.38f)}),
+                       .53f,.424f,Rect(panelatlas::Collection),sharedChain);
+            collectionPanel.space=headSpace;
+        } else {
+            const auto pose=UiSurfacePose();const auto size=UiSurfaceSize();
+            const auto q=Q(pose.orientation);
+            const float width=.48f*size.width;
+            const float centerY=(upperBandMenuMode||gamestate::StashButtonsShown())?
+                -panels::UpperBandOffset(size):0.f;
+            const auto offset=math::Rotate(q,{(uiCursorU<.5f?.25f:-.25f)*size.width,centerY,.012f});
+            motionQuad(collectionPanel,XrPose({V(pose.position)+offset,q}),width,width*.8f,
+                       Rect(panelatlas::Collection),sharedChain);
+        }
     }
     if(collectionOnScreen){
         motionQuad(collectionPanel,collectionPose,collectionShownWidth,collectionShownHeight,
