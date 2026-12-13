@@ -1464,6 +1464,12 @@ runeguide::Browser runeBrowser;
 std::shared_ptr<const runeguide::Book> runeBook;
 runeguide::Snapshot runeSource;
 respecbutton::Spot runeSpot;
+// The recipe list the guide's pages draw from (the painter and the laser's links share it).
+const std::shared_ptr<const runeguide::Recipes>& RuneRecipes(){
+    static std::shared_ptr<const runeguide::Recipes> recipes;
+    if(!recipes||recipes->empty())recipes=std::make_shared<const runeguide::Recipes>(runeguide::Catalog(collection::TabLibrary()));
+    return recipes;
+}
 uint64_t runeUntil=0;
 bool runeOpen=false;   // the guide was asked for with the left stick click: it stays until put away
 bool runeStickWas=false,runeStickOwned=false;   // that click, kept from the game while it is held
@@ -3390,10 +3396,22 @@ void MenuPointer(const menus::Pad& controls) {
         runeBrowser.level=interactionInput.snapshot.experience.level;
         const float x=1280.f*(.5f+((hit.u-.5f)*surface.width-runeSpot.x)/runeSpot.width);
         runeguide::Browse(*runeBook,runeBrowser,runeSource,nullptr,x,runeY,runeTap);
-    }else if(runeOpen&&runeTap&&runeY<92.f){
-        if(!runeBook||runeBook->empty())
-            runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
-        runeBrowser={};runeBrowser.open=true;
+    }else if(runeOpen&&runeTap){
+        // The title opens the browser's list; a runeword named on the page opens its own
+        // page there (bonuses with their ranges, sockets, cube plan). Close comes back here.
+        const float x=1280.f*(.5f+((hit.u-.5f)*surface.width-runeSpot.x)/runeSpot.width);
+        std::string word;
+        if(runeY>=92.f)for(const auto& link:runeguide::Links(*RuneRecipes(),runeSource))
+            if(x>=link.box.x&&x<link.box.x+link.box.w&&runeY>=link.box.y&&runeY<link.box.y+link.box.h){word=link.name;break;}
+        if(runeY<92.f||!word.empty()){
+            if(!runeBook||runeBook->empty())
+                runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
+            runeBrowser={};runeBrowser.open=true;
+            if(!word.empty()){
+                runeBrowser.entry=runeguide::PageOf(*runeBook,word,runeSource.types);
+                char line[160];std::snprintf(line,sizeof line,"Frame runewords: opened %s from the guide (page %d)",word.c_str(),runeBrowser.entry);Say(line);
+            }
+        }
     }
     const bool surfaceHit=pointerHit;
     if(runeOwns)pointerHit=false; // keep underlying stash controls from receiving guide clicks
@@ -10991,12 +11009,14 @@ void EndPair() {
         runeSource.known=stock.known;runeSource.pinned=stock.pinned;
         runeSource.hint=false;runeSource.interactive=true;
         guide=runeSource;
-        // One place, always: the left half of the menu (the stash or character side),
-        // never chosen by where the laser happens to be.
+        // One place, always: the upper left of the menu's window, ending just above the
+        // stash's own Previous / Next tab plaques (stash_buttons.h, same band
+        // measure), so it never lies over them (owner 2026-12-13).
         const auto size=UiSurfaceSize();
-        const float width=std::min(.48f*size.width,1.16f*size.height);
-        const float y=(upperBandMenuMode||gamestate::StashButtonsShown())?-panels::UpperBandOffset(size):0.f;
-        runeSpot={-.25f*size.width,y,width,width*.8f};
+        const float band=std::min(size.height,size.width*9.f/16.f),bandWidth=band*16.f/9.f;
+        const float top=.03f*band,bottom=(stashbuttons::CenterY-.5f*stashbuttons::ButtonHeight-.015f)*band;
+        const float height=bottom-top,width=std::min(height*1.25f,.46f*bandWidth);
+        runeSpot={-.25f*bandWidth,size.height*.5f-.5f*(top+bottom),width,width*.8f};
         hoverTarget=0;
     }else if(guideAllowed&&(groundGuide||menuGuide)){
         const auto current=runeguide::Current(runeSession,runeTime,groundGuide);
@@ -11039,10 +11059,7 @@ void EndPair() {
             if(browsing){
                 job.runeBook=runeBook;job.browser=browser;
             }else{
-                static std::shared_ptr<const runeguide::Recipes> recipes;
-                if(!recipes||recipes->empty())recipes=std::make_shared<const runeguide::Recipes>(
-                    runeguide::Catalog(collection::TabLibrary()));
-                job.recipes=recipes;
+                job.recipes=RuneRecipes();
             }
             job.runes=guide;
             runeRequest=runePainter.Submit(std::move(job));

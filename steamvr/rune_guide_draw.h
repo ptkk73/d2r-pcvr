@@ -494,7 +494,20 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
     }
 }
 
-inline void PaintPotential(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock){
+// A runeword named on a guide page, where the trigger opens its page in the
+// browser. Painting and the laser's hit test run the same layout code: with no
+// painter it only measures.
+struct Link {settings::draw::RectF box;std::string name,accepted;};
+struct MaybePaint {
+    settings::draw::Painter* p=nullptr;
+    using RectF=settings::draw::RectF;using Color=settings::draw::Color;
+    using TextStyle=settings::draw::TextStyle;using Align=settings::draw::Align;
+    void Fill(RectF r,Color c,float alpha=1.f){if(p)p->Fill(r,c,alpha);}
+    void Stone(RectF r,Color c,float texture){if(p)p->Stone(r,c,texture);}
+    void TextFit(std::string_view s,TextStyle style,RectF box,Color c,Align align=Align::Leading){if(p)p->TextFit(s,style,box,c,align);}
+    void Line(float x0,float y0,float x1,float y1,Color c,float width=1.f){if(p)p->Line(x0,y0,x1,y1,c,width);}
+};
+inline void PaintPotential(MaybePaint p,const Recipes& words,const Snapshot& stock,std::vector<Link>* links=nullptr){
     using namespace settings::draw;
     const auto& limits=stock.limits;
     const int maximum=stock.maximum?stock.maximum:std::max({limits[0],limits[2],limits[4]});
@@ -564,9 +577,12 @@ inline void PaintPotential(settings::draw::Painter& p,const Recipes& words,const
             p.TextFit(odds[rolls],TextStyle::Small,{142.f+j*118,y,118,h},n==caps[j]?Color::Gold:Color::Text,Align::Center);
         }
         if(group.empty())p.TextFit("No matching runewords",TextStyle::Small,{left+18,y,700,h},Color::Quiet);
-        for(int i=0;i<int(group.size());++i)
-            p.TextFit(group[i].word->name,TextStyle::Value,{left+10+(i%across)*width,y+(i/across)*step,width-14,step},
+        for(int i=0;i<int(group.size());++i){
+            const RectF box{left+10+(i%across)*width,y+(i/across)*step,width-14,step};
+            if(links)links->push_back({box,group[i].word->name,group[i].word->accepted});
+            p.TextFit(group[i].word->name,TextStyle::Value,box,
                       Status(group[i].missing,group[i].missing>0&&Plan(group[i].word->sockets,stock).made==group[i].missing));
+        }
         y+=h+7;
     }
     p.Line(24,944,1256,944,Color::Gold,2);
@@ -643,10 +659,7 @@ inline void PaintHint(settings::draw::Painter& p,const Snapshot& stock){
               TextStyle::Strong,104,{60,690,1160,220},Rgb(stock.ground?Color::Quiet:Color::Warn),Align::Center);
 }
 
-inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock) {
-    if(stock.hint){PaintHint(p,stock);return;}
-    if(!stock.evaluation.name.empty()){PaintRolls(p,stock.evaluation);return;}
-    if(stock.quality){PaintPotential(p,words,stock);return;}
+inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,std::vector<Link>* links=nullptr) {
     using namespace settings::draw;
     struct Row {const Recipe* word;int missing;};
     std::vector<Row> rows;
@@ -672,7 +685,8 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
     const auto total=std::to_string(rows.size());
     p.TextFit(stock.known?std::to_string(complete)+" of "+total+" complete":total+" recipes",
               TextStyle::Strong,{840,16,406,60},Color::Text,Align::Trailing);
-    p.TextFit(stock.known?"Socket order   /   Green = owned    Yellow = cube upgrade    Red = missing":"Rune counts unavailable",
+    p.TextFit(stock.known?(stock.interactive?"Trigger on a runeword: its bonuses   /   Green owned   Yellow cube   Red missing":
+              "Socket order   /   Green = owned    Yellow = cube upgrade    Red = missing"):"Rune counts unavailable",
               TextStyle::Value,{32,77,1210,42},stock.known?Color::Text:Color::Warn);
     p.Line(24,128,1256,128,Color::Gold,2);
     if(rows.empty()) {
@@ -688,12 +702,13 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
         const auto& row=rows[i];
         const auto& word=*row.word;
         const auto color=Status(row.missing,row.missing>0&&Plan(word.sockets,stock).made==row.missing);
+        if(links)links->push_back({{x+3,y,width-6,step-4},word.name,word.accepted});
         p.Fill({x+3,y,width-6,step-4},Color::StashNiche,.88f);
         p.Fill({x+3,y,5,step-4},color);
         const float top=(step-4)*.5f;
         p.TextFit(word.name,TextStyle::Strong,{x+18,y,width*.54f,top},color);
         p.TextFit(word.bases,TextStyle::Small,{x+width*.57f,y,width*.40f,top},Color::Quiet,Align::Trailing);
-        Order(p,word.order,word.sockets,stock,{x+18,y+top,width-36,top});
+        if(p.p)Order(*p.p,word.order,word.sockets,stock,{x+18,y+top,width-36,top});
     }
     p.Line(24,954,1256,954,Color::Gold,2);
     if(stock.known) {
@@ -702,5 +717,29 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
         p.TextFit("Missing one",TextStyle::Strong,{644,960,320,54},Color::Changed,Align::Center);
         p.TextFit("Missing 2+",TextStyle::Strong,{964,960,292,54},Color::Danger,Align::Center);
     }
+}
+inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock) {
+    if(stock.hint){PaintHint(p,stock);return;}
+    if(!stock.evaluation.name.empty()){PaintRolls(p,stock.evaluation);return;}
+    if(stock.quality){PaintPotential({&p},words,stock);return;}
+    PaintList({&p},words,stock);
+}
+// The runewords the laser can open on an open guide page, in canvas pixels.
+inline std::vector<Link> Links(const Recipes& words,const Snapshot& stock){
+    std::vector<Link> links;
+    if(stock.hint||!stock.evaluation.name.empty())return links;
+    if(stock.quality)PaintPotential({},words,stock,&links);
+    else PaintList({},words,stock,&links);
+    return links;
+}
+// The browser's page for a runeword, preferring the card whose bases the item fits.
+inline int PageOf(const Book& book,const std::string& name,const std::string& types){
+    int any=-1;
+    for(int i=0;i<int(book.size());++i){
+        if(book[i].name!=name)continue;
+        if(types.empty()||collection::RunewordFits(types,book[i].accepted))return i;
+        if(any<0)any=i;
+    }
+    return any;
 }
 }
