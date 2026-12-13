@@ -1958,12 +1958,17 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
     // has the mercenary. Defensive and Passive walk it back to your side when it strays; their targets are
     // vetoed in FilterNativeCombatTarget. Aggressive picks a quarry among the monsters around you, which
     // TryOverrideCombatTarget hands the game.
+    // Each act's hireling plays the stance its own way (MercRole): ranged ones shoot from behind, the
+    // Act 2 mercenary keeps its aura on you.
+    const auto role = framevr::companionai::MercRoleFor(classId);
     static framevr::companionai::MercStance s_loggedStance = framevr::companionai::MercStance::Balanced;
-    if (stance != s_loggedStance) {
+    static framevr::companionai::MercRole s_loggedRole = framevr::companionai::MercRole::Melee;
+    if (stance != s_loggedStance || role != s_loggedRole) {
         s_loggedStance = stance;
-        char line[96];
-        std::snprintf(line, sizeof line, "Frame companion AI: merc stance %s",
-            framevr::companionai::MercStanceName(stance));
+        s_loggedRole = role;
+        char line[120];
+        std::snprintf(line, sizeof line, "Frame companion AI: merc stance %s (%s mercenary, class %u)",
+            framevr::companionai::MercStanceName(stance), framevr::companionai::MercRoleName(role), unsigned(classId));
         framevr::logging::Write(line);
     }
     if (inRetreat || isTacticalActive) {
@@ -1972,15 +1977,15 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
     }
     if (stance == framevr::companionai::MercStance::Aggressive) {
         melee::Hostile hostiles[16]{};
-        const int count = melee::HostilesAround(hostiles, 16, framevr::companionai::AggressiveSeekRadius,
-            plyrPos.x, plyrPos.y, hireling);
+        const float seekRadius = framevr::companionai::StanceSeekRadius(role);
+        const int count = melee::HostilesAround(hostiles, 16, seekRadius, plyrPos.x, plyrPos.y, hireling);
         framevr::companionai::SeekCandidate candidates[16]{};
         size_t n = 0;
         for (int i = 0; i < count && n < 16; ++i)
             candidates[n++] = { hostiles[i].id, { hostiles[i].x, hostiles[i].y }, hostiles[i].clear };
         const uint32_t before = g_stanceSeekTargetId.load(std::memory_order_relaxed);
         const uint32_t chosen = framevr::companionai::SelectAggressiveTarget(
-            std::span(candidates, n), compPos, plyrPos, before);
+            std::span(candidates, n), compPos, plyrPos, before, seekRadius);
         g_stanceSeekTargetId.store(chosen, std::memory_order_relaxed);
         if (chosen && chosen != before) {
             char line[120];
@@ -1993,13 +1998,14 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
     static uint64_t s_lastStanceRegroupMs = 0;
     auto spot = framevr::companionai::CalculateFormationAnchor(
         plyrPos, g_cachedForwardX.load(), g_cachedForwardY.load(), arch);
-    bool regroup = framevr::companionai::StanceShouldRegroup(stance, compPos, plyrPos, animMode, nowMs, s_lastStanceRegroupMs);
+    bool regroup = framevr::companionai::StanceShouldRegroup(stance, compPos, plyrPos, animMode, nowMs, s_lastStanceRegroupMs, role);
     if (stance == framevr::companionai::MercStance::MeatShield) {
-        // Between you and the nearest monster, ~1 m out; beside you, it steps over when off its spot
+        // Melee: between you and the nearest monster, ~1 m out; ranged: ~1.2 m behind you, away from it.
+        // Beside you, it steps over when off its spot
         melee::Hostile nearest[1]{};
         const bool hasThreat = melee::HostilesAround(nearest, 1, framevr::companionai::MeatShieldGuardRadius,
             plyrPos.x, plyrPos.y, hireling) > 0;
-        spot = framevr::companionai::MeatShieldSpot(plyrPos, { nearest[0].x, nearest[0].y }, hasThreat, spot);
+        spot = framevr::companionai::MeatShieldSpot(plyrPos, { nearest[0].x, nearest[0].y }, hasThreat, spot, role);
         if (!regroup && hasThreat && !framevr::companionai::IsCombatMode(animMode) &&
             std::hypot(compPos.x - spot.x, compPos.y - spot.y) > framevr::companionai::MeatShieldSpotDeadband &&
             (!s_lastStanceRegroupMs || nowMs - s_lastStanceRegroupMs >= framevr::companionai::StanceRegroupIntervalMs))
@@ -2549,8 +2555,8 @@ uintptr_t FilterNativeCombatTarget(uintptr_t game, uintptr_t unit, uintptr_t can
         const float px = g_lastPlayerPosX.load(std::memory_order_relaxed);
         const float py = g_lastPlayerPosY.load(std::memory_order_relaxed);
         const bool playerKnown = px != 0.0f || py != 0.0f;
-        return framevr::companionai::StanceAllowsTarget(stance, { cx, cy }, { px, py }, { tx, ty }, playerKnown)
-            ? candidateTarget : 0;
+        return framevr::companionai::StanceAllowsTarget(stance, { cx, cy }, { px, py }, { tx, ty }, playerKnown,
+                   framevr::companionai::MercRoleFor(header[1])) ? candidateTarget : 0;
     }
 
     if (order.type == framevr::companionai::TacticalOrderType::MoveAndHold ||

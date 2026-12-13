@@ -1631,6 +1631,41 @@ int main() {
         assert(SelectAggressiveTarget(seek, merc, player, 4) == 4);   // keeps its quarry
         assert(SelectAggressiveTarget(seek, merc, player, 1) == 2);   // a quarry out of reach is dropped
         assert(SelectAggressiveTarget(std::span<const SeekCandidate>{}, merc, player, 2) == 0);
+
+        // Each act's mercenary: ranged ones shoot from behind you, the Act 2 one keeps its aura on you.
+        using framevr::companionai::MercRole;
+        assert(MercRoleFor(MonStatsIndex::Rogue) == MercRole::Archer && MercRoleFor(MonStatsIndex::IronWolf) == MercRole::Caster);
+        assert(MercRoleFor(MonStatsIndex::Desert) == MercRole::Aura);
+        assert(MercRoleFor(MonStatsIndex::Barbarian1) == MercRole::Melee && MercRoleFor(MonStatsIndex::Barbarian2) == MercRole::Melee);
+        assert(MercRoleFor(0) == MercRole::Melee && RangedRole(MercRole::Archer) && RangedRole(MercRole::Caster) &&
+               !RangedRole(MercRole::Aura) && !RangedRole(MercRole::Melee));
+        const Vec2 guardEdge{ 100.0f, 112.0f };   // 12 from you: past melee Defensive's 10, inside the ranged 14
+        assert(!StanceAllowsTarget(MercStance::Defensive, merc, player, guardEdge, true, MercRole::Melee));
+        assert(StanceAllowsTarget(MercStance::Defensive, merc, player, guardEdge, true, MercRole::Archer));
+        assert(StanceAllowsTarget(MercStance::Defensive, merc, player, guardEdge, true, MercRole::Caster));
+        assert(!StanceAllowsTarget(MercStance::Defensive, merc, player, farAway, true, MercRole::Archer));
+        // Meat shield: a ranged one shoots what comes near you from beside you; melee only what is on it.
+        assert(StanceAllowsTarget(MercStance::MeatShield, merc, player, nearPlayer, true, MercRole::Caster));
+        assert(!StanceAllowsTarget(MercStance::MeatShield, merc, player, nearPlayer, true, MercRole::Melee));
+        assert(!StanceAllowsTarget(MercStance::MeatShield, merc, player, farAway, true, MercRole::Archer));
+        assert(!StanceAllowsTarget(MercStance::MeatShield, Vec2{ 100.0f, 108.0f }, player, nearPlayer, true, MercRole::Archer));   // past its leash
+        assert(!StanceAllowsTarget(MercStance::Passive, merc, player, nearPlayer, true, MercRole::Archer));   // Passive never starts one
+        {
+            const Vec2 behind = MeatShieldSpot(player, Vec2{ 100.0f, 108.0f }, true, Vec2{ 102.0f, 98.0f }, MercRole::Archer);
+            assert(std::fabs(behind.x - 100.0f) < 1e-4f && std::fabs(behind.y - 97.0f) < 1e-4f);   // 3 behind, away from it
+            const Vec2 front = MeatShieldSpot(player, Vec2{ 100.0f, 108.0f }, true, Vec2{ 102.0f, 98.0f }, MercRole::Aura);
+            assert(std::fabs(front.y - 102.5f) < 1e-4f);   // the Act 2 one in front: its Holy Freeze slows them there
+        }
+        const Vec2 sixOut{ 100.0f, 106.0f };   // inside melee Defensive's 8, outside the aura's 5
+        assert(!StanceShouldRegroup(MercStance::Defensive, sixOut, player, 1, 1000, 0, MercRole::Melee));
+        assert(StanceShouldRegroup(MercStance::Defensive, sixOut, player, 1, 1000, 0, MercRole::Aura));
+        assert(StanceShouldRegroup(MercStance::Passive, sixOut, player, 1, 1000, 0, MercRole::Aura));
+        assert(StanceRegroupDistance(MercStance::MeatShield, MercRole::Aura) == MeatShieldLeash);
+        assert(StanceSeekRadius(MercRole::Aura) < StanceSeekRadius(MercRole::Melee) &&
+               StanceSeekRadius(MercRole::Archer) == AggressiveSeekRadius);
+        const SeekCandidate auraSeek[] = { { 7, { 100.0f, 116.0f }, true } };   // 16 from you
+        assert(SelectAggressiveTarget(auraSeek, merc, player, 0) == 7);
+        assert(SelectAggressiveTarget(auraSeek, merc, player, 0, StanceSeekRadius(MercRole::Aura)) == 0);
     }
 
     // Merc stance: the native target filter and the aggressive override

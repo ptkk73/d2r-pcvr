@@ -39,8 +39,8 @@ inline constexpr const wchar_t* Titles[Stances]={
     L"Merc stance: Passive",L"Merc stance: Meat shield"};
 inline constexpr const wchar_t* Hints[Stances]={
     L"Smarter merc as is, guards you",
-    L"Only foes within 4 m of you",
-    L"Hunts foes up to 8 m from you",
+    L"Fights only foes near you",
+    L"Hunts every foe around you",
     L"Never starts fights, stays close",
     L"Never chases, runs back to you"};
 static_assert(sizeof Titles/sizeof Titles[0]==companionai::MercStanceCount&&
