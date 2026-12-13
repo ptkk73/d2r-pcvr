@@ -1297,5 +1297,206 @@ inline bool RestoreHirelingBaselines(std::span<uint8_t> table, size_t rowCount, 
     return true;
 }
 
-} // namespace framevr::companionai
+// Merc stance ([gameplay] companion_stance, the plaque on the tabbed menu's Mercenary page,
+// merc_stance_button.h): how the mercenary fights while no tactical command is active. A tactical
+// command and the low-life retreat always come first. Default, the game's own mercenary AI with nothing
+// of the mod's, is the default (owner 2026-12-13: "I also want to have like a DEFAULT d2 logic ... that one
+// should be default"). Values are the ini's: 0 Default, 1 Bodyguard, 2 Defensive, 3 Aggressive, 4 Passive,
+// 5 Meat shield.
+enum class MercStance : uint8_t {
+    Default = 0,     // the game's own AI: no wider sight, stepping in, low-life retreat or unstuck move; commands still work
+    Bodyguard = 1,   // the mod's smarter AI from before stances: the game's picks, sees further, steps in front of you
+    Defensive = 2,   // fights only what is near you or on it; stays at your side
+    Aggressive = 3,  // sees further and hunts the monsters around you
+    Passive = 4,     // fights only what is next to it; stays at your side
+    MeatShield = 5,  // a weak mercenary: never stays in a fight away from you, stands between you and the nearest monster
+};
+inline constexpr int MercStanceCount = 6;
 
+inline MercStance MercStanceFromSetting(float value) noexcept {
+    if (!std::isfinite(value)) return MercStance::Default;
+    const long i = std::lround(value);
+    return (i < 0 || i >= MercStanceCount) ? MercStance::Default : MercStance(i);
+}
+
+// Does the mod's own mercenary AI run (wider sight, stepping in, the low-life retreat, the unstuck move,
+// the stance)? Not under Default; your gesture commands still do, as you give them.
+inline constexpr bool StanceAutomatic(MercStance s) noexcept { return s != MercStance::Default; }
+
+inline constexpr const char* MercStanceName(MercStance s) noexcept {
+    switch (s) {
+        case MercStance::Default:    return "Default";
+        case MercStance::Bodyguard:  return "Bodyguard";
+        case MercStance::Defensive:  return "Defensive";
+        case MercStance::Aggressive: return "Aggressive";
+        case MercStance::Passive:    return "Passive";
+        case MercStance::MeatShield: return "Meat shield";
+        default:                     return "Unknown";
+    }
+}
+
+// Distances in sub-tiles (~0.4 m each).
+inline constexpr float StanceSelfDefenseRadius = 3.5f;   // a monster this close to the mercenary may always be fought
+inline constexpr float DefensiveGuardRadius = 10.0f;     // ~4 m around you: Defensive fights only inside it
+inline constexpr float DefensiveRegroupDistance = 8.0f;  // ~3.2 m: Defensive walks back to your side beyond it
+inline constexpr float PassiveRegroupDistance = 6.0f;    // ~2.4 m: Passive keeps closer
+inline constexpr float AggressiveSeekRadius = 20.0f;     // ~8 m around you: Aggressive hunts inside it
+inline constexpr uint64_t StanceRegroupIntervalMs = 600; // at most one regroup walk this often
+inline constexpr float MeatShieldLeash = 6.0f;           // ~2.4 m: Meat shield drops any fight and comes back beyond it
+inline constexpr float MeatShieldGuardRadius = 10.0f;    // ~4 m: it stands between you and the nearest monster inside it
+inline constexpr float MeatShieldStandOff = 2.5f;        // ~1 m out from you toward that monster
+
+// What each act's hireling is good at, for the stances (owner 2026-12-13: "find the best tactic suggestions"
+// and support every act's mercenary). From the community's guides (maxroll's mercenary page, the Act 3 guide
+// on the D2R forums): the Act 1 Rogue shoots arrows and the Act 3 Iron Wolf casts, both fragile at the front;
+// the Act 2 Desert Mercenary is wanted for its aura, which only helps you inside its radius; the Act 5
+// Barbarian is the sturdy melee fighter. An unknown class keeps the melee numbers (the stances as before).
+enum class MercRole : uint8_t {
+    Melee,    // Act 5 Barbarian, or not known
+    Aura,     // Act 2 Desert Mercenary: melee, its aura (Might, Holy Freeze, Prayer, ...) centred on it
+    Archer,   // Act 1 Rogue Scout
+    Caster,   // Act 3 Iron Wolf
+};
+inline constexpr MercRole MercRoleFor(uint32_t classId) noexcept {
+    return classId == MonStatsIndex::Rogue    ? MercRole::Archer
+         : classId == MonStatsIndex::IronWolf ? MercRole::Caster
+         : classId == MonStatsIndex::Desert   ? MercRole::Aura
+         : MercRole::Melee;
+}
+inline constexpr bool RangedRole(MercRole r) noexcept { return r == MercRole::Archer || r == MercRole::Caster; }
+inline constexpr const char* MercRoleName(MercRole r) noexcept {
+    return r == MercRole::Archer ? "archer" : r == MercRole::Caster ? "caster" : r == MercRole::Aura ? "aura" : "melee";
+}
+// The aura's reach: Holy Freeze and Prayer start at 7.3 yards, about 5.5 sub-tiles (a sub-tile is 4/3 of a
+// yard), and grow with the aura's level; within 5 the aura covers you at any level.
+inline constexpr float AuraRegroupDistance = 5.0f;
+inline constexpr float AuraSeekRadius = 14.0f;           // ~5.6 m: Aggressive Act 2 hunts closer, its aura stays near you
+inline constexpr float RangedGuardRadius = 14.0f;        // ~5.6 m: a ranged mercenary shoots what comes this near you
+inline constexpr float RangedShieldBehind = 3.0f;        // ~1.2 m: a ranged Meat shield stands this far behind you
+
+// The game's detection range for hirelings under a stance: Aggressive spots monsters as far as the
+// engine allows, Default, Defensive and Passive keep the game's own, Bodyguard the mod's (balancedRange).
+inline int StanceDetectRange(MercStance s, int balancedRange) noexcept {
+    switch (s) {
+        case MercStance::Aggressive: return MaxDetectRange;
+        case MercStance::Default:
+        case MercStance::Defensive:
+        case MercStance::Passive:
+        case MercStance::MeatShield: return DefaultDetectRange;
+        default:                     return balancedRange;
+    }
+}
+
+// May the mercenary take this monster as its target? playerKnown false: your position is not known yet.
+// A ranged mercenary (Archer, Caster) shoots from where it stands, so it may take monsters further out
+// without leaving you: Defensive what comes within RangedGuardRadius of you, Meat shield, from behind you,
+// what comes within MeatShieldGuardRadius of you.
+inline bool StanceAllowsTarget(MercStance s, Vec2 merc, Vec2 player, Vec2 target, bool playerKnown,
+                               MercRole role = MercRole::Melee) noexcept {
+    const bool onIt = std::hypot(target.x - merc.x, target.y - merc.y) <= StanceSelfDefenseRadius;
+    if (s == MercStance::MeatShield) {   // only beside you; melee only what is on it
+        if (playerKnown && std::hypot(merc.x - player.x, merc.y - player.y) > MeatShieldLeash) return false;
+        return onIt || (RangedRole(role) &&
+            (!playerKnown || std::hypot(target.x - player.x, target.y - player.y) <= MeatShieldGuardRadius));
+    }
+    if (onIt) return true;
+    switch (s) {
+        case MercStance::Defensive:
+            return !playerKnown || std::hypot(target.x - player.x, target.y - player.y) <=
+                (RangedRole(role) ? RangedGuardRadius : DefensiveGuardRadius);
+        case MercStance::Passive:
+            return false;
+        default:
+            return true;
+    }
+}
+
+// Does the bodyguard peel (step in front of monsters coming at you) run under this stance?
+inline constexpr bool StancePeels(MercStance s) noexcept {
+    return s == MercStance::Bodyguard || s == MercStance::Defensive;
+}
+
+// How far from you the mercenary may be before the stance walks it back; 0: no regroup walk.
+// The Act 2 mercenary keeps within its aura's reach of you (AuraRegroupDistance).
+inline constexpr float StanceRegroupDistance(MercStance s, MercRole role = MercRole::Melee) noexcept {
+    return (role == MercRole::Aura && (s == MercStance::Defensive || s == MercStance::Passive)) ? AuraRegroupDistance
+         : s == MercStance::Defensive  ? DefensiveRegroupDistance
+         : s == MercStance::Passive    ? PassiveRegroupDistance
+         : s == MercStance::MeatShield ? MeatShieldLeash
+         : 0.0f;
+}
+
+// Meat shield breaks off: past its leash it drops its target and walks back, mid-swing or struck alike.
+inline bool StanceDisengages(MercStance s, Vec2 merc, Vec2 player) noexcept {
+    return s == MercStance::MeatShield && std::hypot(merc.x - player.x, merc.y - player.y) > MeatShieldLeash;
+}
+
+// Walk the mercenary back to your side now? Defensive and Passive not while it attacks or is struck
+// (animMode 3); Meat shield always.
+inline bool StanceShouldRegroup(MercStance s, Vec2 merc, Vec2 player, uint32_t animMode,
+                                uint64_t nowMs, uint64_t lastRegroupMs, MercRole role = MercRole::Melee) noexcept {
+    const float limit = StanceRegroupDistance(s, role);
+    if (limit <= 0.0f) return false;
+    if (s != MercStance::MeatShield && (IsCombatMode(animMode) || animMode == 3)) return false;
+    if (lastRegroupMs && nowMs - lastRegroupMs < StanceRegroupIntervalMs) return false;
+    return std::hypot(merc.x - player.x, merc.y - player.y) > limit;
+}
+
+// Where Meat shield stands: ~1 m out from you toward the nearest monster within MeatShieldGuardRadius of
+// you (hasThreat), else toward its usual place at your front flank (anchor), pulled in to ~1.2 m so the
+// spot sits well inside its leash.
+inline constexpr float MeatShieldRestDistance = 3.0f;
+// A ranged one (Archer, Caster) stands RangedShieldBehind behind you instead, on the side away from that
+// monster, and shoots past you: you are its shield.
+inline Vec2 MeatShieldSpot(Vec2 player, Vec2 threat, bool hasThreat, Vec2 anchor,
+                           MercRole role = MercRole::Melee) noexcept {
+    const auto rest = [&]() -> Vec2 {
+        const float ax = anchor.x - player.x, ay = anchor.y - player.y;
+        const float a = std::hypot(ax, ay);
+        if (a <= MeatShieldRestDistance || a < 1e-3f) return anchor;
+        return { player.x + ax / a * MeatShieldRestDistance, player.y + ay / a * MeatShieldRestDistance };
+    };
+    if (!hasThreat) return rest();
+    const float dx = threat.x - player.x, dy = threat.y - player.y;
+    const float d = std::hypot(dx, dy);
+    if (d < 1e-3f || d > MeatShieldGuardRadius) return rest();
+    if (RangedRole(role)) return { player.x - dx / d * RangedShieldBehind, player.y - dy / d * RangedShieldBehind };
+    const float out = std::min(MeatShieldStandOff, d * 0.5f);
+    return { player.x + dx / d * out, player.y + dy / d * out };
+}
+
+// Meat shield steps into place while beside you too, when it stands more than this from its spot.
+inline constexpr float MeatShieldSpotDeadband = 2.0f;
+
+struct SeekCandidate {
+    uint32_t unitId = 0;
+    Vec2 pos{};
+    bool clearLine = false;   // the mercenary can see it
+};
+
+// How far around you Aggressive hunts: the Act 2 mercenary less far, so its aura stays on you.
+inline constexpr float StanceSeekRadius(MercRole role) noexcept {
+    return role == MercRole::Aura ? AuraSeekRadius : AggressiveSeekRadius;
+}
+
+// Aggressive's quarry: the current one while it is still within reach of you, else the nearest monster
+// to the mercenary that it can see, within `radius` of you (StanceSeekRadius). 0: none.
+inline uint32_t SelectAggressiveTarget(std::span<const SeekCandidate> candidates, Vec2 merc, Vec2 player,
+                                       uint32_t current, float radius = AggressiveSeekRadius) noexcept {
+    uint32_t best = 0;
+    float bestDistance = 0.0f;
+    for (const auto& c : candidates) {
+        if (!c.unitId) continue;
+        if (std::hypot(c.pos.x - player.x, c.pos.y - player.y) > radius) continue;
+        if (c.unitId == current) return current;
+        if (!c.clearLine) continue;
+        const float d = std::hypot(c.pos.x - merc.x, c.pos.y - merc.y);
+        if (!best || d < bestDistance) {
+            best = c.unitId;
+            bestDistance = d;
+        }
+    }
+    return best;
+}
+
+} // namespace framevr::companionai

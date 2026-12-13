@@ -15,6 +15,10 @@ unsigned UnstuckCount();
 unsigned TacticalMoveCount();
 void ConfigureDistressSound(int soundId);
 void ConfigurePeel(bool enabled);
+// Merc stance ([gameplay] companion_stance): how the mercenary fights while no tactical command is active.
+void ConfigureStance(framevr::companionai::MercStance stance);
+framevr::companionai::MercStance GetStance();
+unsigned StanceRegroupCount();
 void ConfigureTacticalCommands(bool enabled);
 bool IsTacticalCommandsEnabled();
 unsigned TacticalCommandCount();
