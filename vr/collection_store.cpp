@@ -1207,6 +1207,12 @@ bool InCollectionBand(uint32_t sharedStashPage) {
 
 uint32_t RunewordRecordOf(const D2RL::Items::ItemInfo& item) { return RunewordOfItem(item); }
 std::string ItemTypeChain(uint32_t code) { return TypeChain(code); }
+std::vector<uint32_t> BaseCodes() {
+    ReadSizes();
+    std::vector<uint32_t> codes;
+    for(const auto& item:g_baseType)if(!IsQuest(item.first))codes.push_back(item.first);
+    return codes;
+}
 int ItemClassSkills(uint64_t item) { return ClassSkillsOf(D2RL::ItemHandle(item)); }
 uint32_t TorchCode() { return kTorchCode; }
 

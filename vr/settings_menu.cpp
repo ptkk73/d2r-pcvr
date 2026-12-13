@@ -5,6 +5,8 @@
 #include <cwchar>
 #include <cstdlib>
 #include "settings_menu.h"
+#include "../steamvr/rune_guide.h"
+#include <sstream>
 #include "../steamvr/body_calibration.h"
 #include "../cleanroom/camera/monster_bars.h"
 namespace vrsettings {
@@ -131,6 +133,45 @@ bool Poll(const wchar_t* path){
     Request request;bool characterChanged=false;uint64_t profile=0;
     {std::lock_guard lock(mutex);request=queued;queued={};profile=published.lootProfile;
      characterChanged=activeCharacter!=requestedCharacter;activeCharacter=requestedCharacter;}
+    // Flush pins under the previous profile before switching. Keep disk I/O
+    // on the settings worker, serialized with the normal INI transaction.
+    {
+        namespace guide=framevr::runeguide;
+        static std::wstring owner;
+        static uint64_t generation=0;
+        const bool switching=owner!=activeCharacter;
+        guide::Pins pending;
+        {
+            std::lock_guard lock(guide::pinLock);
+            if(guide::dirty)pending=guide::pins;
+            guide::dirty=false;
+            if(switching)guide::pins={};
+        }
+        if(pending.profile&&!owner.empty()){
+            std::wstring ids;
+            for(auto id:pending.ids)ids+=std::to_wstring(id)+L" ";
+            const bool failed=!WritePrivateProfileStringW(owner.c_str(),L"runeword_pins",ids.c_str(),path);
+            if(!switching){
+                std::lock_guard lock(guide::pinLock);
+                guide::pins.saveFailed=failed;
+                guide::dirty|=failed;
+            }
+        }
+        if(switching){
+            owner=activeCharacter;
+            guide::Pins loaded;
+            if(!owner.empty()){
+                loaded.profile=++generation;
+                wchar_t buffer[4096]{};
+                GetPrivateProfileStringW(owner.c_str(),L"runeword_pins",L"",buffer,4096,path);
+                std::wistringstream input(buffer);
+                uint32_t id;
+                while(input>>id)loaded.ids.insert(id);
+            }
+            std::lock_guard lock(guide::pinLock);
+            guide::pins=std::move(loaded);
+        }
+    }
     // Never redirect a queued save to a newly selected character.
     const bool rejected=request.sequence&&(characterChanged||request.lootProfile!=profile);
     // The update thread polls twice a second. Read profile values only when

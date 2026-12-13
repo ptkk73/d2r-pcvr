@@ -14,7 +14,7 @@
 // shader's BeamPos/BeamCol). Still to come: none on items the loot filter
 // hides, and the VR Settings toggles. This header holds the rules.
 namespace framevr::lootbeams {
-enum class Beam : uint8_t {None,Rare,Set,Unique,Rune,Magic,Base};
+enum class Beam : uint8_t {None,Rare,Set,Unique,Rune,Magic,Base,Wishlist};
 struct Rgb {uint8_t r=0,g=0,b=0;};
 // The game's own label colours (data/global/ui/layouts/_profilehd.json):
 // Unique FontColorGoldYellow, Set FontColorGreen, Rare FontColorYellow, and
@@ -26,6 +26,7 @@ inline constexpr Rgb Colour(Beam beam) {
         case Beam::Rare:return {255,255,100};
         case Beam::Rune:return {255,168,0};
         case Beam::Magic:return {105,145,255};
+        case Beam::Wishlist:return {25,255,215};
         case Beam::Base:return {160,160,160};
         default:return {};
     }
@@ -37,6 +38,7 @@ inline constexpr const char* Name(Beam beam) {
         case Beam::Rare:return "rare";
         case Beam::Rune:return "rune";
         case Beam::Magic:return "magic";
+        case Beam::Wishlist:return "wishlist";
         case Beam::Base:return "base";
         default:return "none";
     }

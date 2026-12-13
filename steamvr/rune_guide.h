@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <set>
+#include <map>
+#include <memory>
 
 namespace framevr::runeguide {
 // The tooltip hook publishes values only. Inventory access stays on the UI thread.
@@ -20,9 +23,42 @@ inline uint64_t Hover(uint64_t now,bool ground) {
     const auto at=hoveredAt.load();
     return at&&now>=at&&now-at<250?hoveredTarget.load():0;
 }
+struct Pins {
+    uint64_t profile=0;
+    std::set<uint32_t> ids;
+    bool saveFailed=false;
+    bool operator==(const Pins&)const=default;
+};
+inline std::mutex pinLock;
+inline Pins pins;
+inline bool dirty=false;
+inline Pins Pinned(){std::lock_guard lock(pinLock);return pins;}
+inline void Toggle(uint64_t profile,uint32_t id){
+    std::lock_guard lock(pinLock);
+    if(!profile||pins.profile!=profile)return;
+    if(!pins.ids.erase(id))pins.ids.insert(id);
+    dirty=true;
+}
+// The server scan only sees immutable value data, never collection or UI state.
+struct Wishlist {
+    uint64_t session=0;
+    std::array<bool,34> missing{};
+    std::map<uint32_t,unsigned> bases; // class ID -> permitted socket count bits
+};
+inline std::mutex wishLock;
+inline std::shared_ptr<const Wishlist> wishes;
+inline std::shared_ptr<const Wishlist> Wishes(){
+    std::lock_guard lock(wishLock);
+    return wishes;
+}
+inline void PublishWishes(std::shared_ptr<const Wishlist> value){
+    std::lock_guard lock(wishLock);
+    wishes=std::move(value);
+}
 struct Snapshot {
     uint64_t session=0;
     uint32_t itemClass=0;
+    Pins pinned;
     int rune=0,sockets=0;
     std::string types;
     bool Preview()const{return rune||!types.empty();}
@@ -38,8 +74,8 @@ inline void Publish(const Snapshot& value) {
 }
 inline Snapshot Stock(uint64_t session) {
     std::lock_guard lock(guard);
-    if(!session||shown.session!=session)return {};
-    auto stock=shown;
+    auto stock=session&&shown.session==session?shown:Snapshot{};
+    stock.pinned=Pinned();
     stock.itemClass=0;stock.rune=stock.sockets=0;stock.types.clear();
     return stock;
 }

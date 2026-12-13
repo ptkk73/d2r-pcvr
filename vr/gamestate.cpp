@@ -66,6 +66,8 @@
 #include "panel_input.h"
 #include "rune_guide.h"
 #include "collection_store.h"
+#include "../steamvr/collection_view.h"
+#include <sstream>
 #include "loot_beams.h"
 #include "render_resolution.h"
 #include "active_effects.h"
@@ -797,6 +799,50 @@ std::string GuideBaseTypes(uint32_t id) {
        check.rowIndex!=id)return {};
     return framevr::collection::ItemTypeChain(code);
 }
+void UpdateWishlist(const framevr::runeguide::Snapshot& stock,const framevr::runeguide::Pins& pins){
+    namespace guide=framevr::runeguide;
+    namespace catalog=framevr::collection;
+    static guide::Pins previous;
+    static std::array<int,34> counts{};
+    static bool known=false;
+    static auto bank=g_bank;
+    static std::map<uint32_t,std::string> types;
+    static std::array<int,34> required{};
+    static guide::Wishlist result;
+    const auto& library=catalog::TabLibrary();
+    constexpr auto category=catalog::Category::Runewords;
+    if(!library.Size(category))return;
+    if(previous!=pins||bank!=g_bank||stock.session!=result.session||!guide::Wishes()){
+        if(bank!=g_bank){types.clear();bank=g_bank;}
+        previous=pins;required={};result={};result.session=stock.session;
+        // Resolve base IDs once per bank, only after the first pin.
+        if(types.empty())for(auto code:catalog::BaseCodes()){
+            const auto chain=catalog::ItemTypeChain(code);
+            if(!catalog::RunewordFits(chain,"weap tors helm shld"))continue;
+            DataTables::RowView row{};row.structSize=DataTables::RowViewSize;
+            if(g_tables->findRowByCode(g_ctx,g_bank,DataTables::TableId::Items,code,&row)==DataTables::Result::Success)
+                types.emplace(row.rowIndex,chain);
+        }
+        for(uint32_t i=0;i<library.Size(category);++i){
+            const auto* entry=library.At(category,i);
+            if(!entry||!pins.ids.count(entry->recordId))continue;
+            std::istringstream input(entry->extra);
+            std::string code;int sockets=0;
+            std::array<int,34> need{};
+            while(input>>code){
+                const int n=framevr::lootbeams::RuneNumber(catalog::Library::CodeOf(code));
+                if(n){++need[n];++sockets;}
+            }
+            if(sockets<2||sockets>6)continue;
+            for(int n=1;n<=33;++n)required[n]=std::max(required[n],need[n]);
+            for(const auto& [id,chain]:types)
+                if(catalog::RunewordFits(chain,entry->base))result.bases[id]|=1u<<sockets;
+        }
+    }else if(counts==stock.counts&&known==stock.known)return;
+    counts=stock.counts;known=stock.known;
+    for(int n=1;n<=33;++n)result.missing[n]=known&&counts[n]<required[n];
+    guide::PublishWishes(std::make_shared<const guide::Wishlist>(result));
+}
 void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     namespace guide=framevr::runeguide;
     static PlayerHandle session=InvalidPlayerHandle;
@@ -804,13 +850,16 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     static std::array<uint32_t,34> classes{};
     static guide::Snapshot stock;
     if(player!=session) {
-        session=player;classes={};stock={};next=0;guide::Publish({});
+        session=player;classes={};stock={};next=0;guide::Publish({});guide::PublishWishes(nullptr);
     }
     const auto target=guide::Hover(now,!g_menu.load());
     const auto id=uint32_t(target);
     const int sockets=int(target>>32);
     const bool browsing=guide::browsing.load();
-    if((!target&&!browsing)||player==InvalidPlayerHandle||!g_inventory||!g_tables||!g_tables->findRowByCode||!g_inventory->forEachInventoryItem)return;
+    const auto pins=guide::Pinned();
+    const bool tracking=!pins.ids.empty();
+    if(!tracking&&guide::Wishes())guide::PublishWishes(nullptr);
+    if((!target&&!browsing&&!tracking)||player==InvalidPlayerHandle||!g_inventory||!g_tables||!g_tables->findRowByCode||!g_inventory->forEachInventoryItem)return;
     if(!classes[1]) {
         for(int i=1;i<=33;++i) {
             DataTables::RowView row{};row.structSize=DataTables::RowViewSize;
@@ -820,11 +869,11 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         }
     }
     const auto found=std::find(classes.begin()+1,classes.end(),id);
-    if(!sockets&&found==classes.end()&&!browsing)return;
+    if(!sockets&&found==classes.end()&&!browsing&&!tracking)return;
     if(sockets&&(stock.itemClass!=id||stock.types.empty()))stock.types=GuideBaseTypes(id);
     if(!sockets)stock.types.clear();
     if(now>=next) {
-        next=now+500;
+        next=now+(tracking&&!target&&!browsing?1000:500);
         stock.counts={};stock.session=player;
         Inventory::ItemFilter filter{};filter.structSize=Inventory::ItemFilterSize;
         using C=Items::ItemContainer;
@@ -837,6 +886,7 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     }
     stock.itemClass=id;stock.sockets=sockets;
     stock.rune=sockets||!id||found==classes.end()?0:int(found-classes.begin());
+    if(tracking)UpdateWishlist(stock,pins);
     guide::Publish(stock);
 }
 #endif

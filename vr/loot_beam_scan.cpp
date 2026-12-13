@@ -10,6 +10,8 @@
 #include <D2RLPlugin/reimplementation_exports.h>
 namespace gamestate {uint64_t LocalPlayer();}
 #include "settings_menu.h"
+#include "../steamvr/rune_guide.h"
+#include "rune_target.h"
 #include "../steamvr/memory.h"
 #include "../steamvr/logging.h"
 #include <atomic>
@@ -137,6 +139,8 @@ void __cdecl Scan(const D2RL::PluginContext*,void*) noexcept {
     want.rare=values[framevr::settings::LootBeamRare]>.5f;
     beams::RuneMode(want,values[framevr::settings::LootBeamRunes],int(values[framevr::settings::LootBeamRuneMin]));
     ExtraFilters(want,values);
+    const auto wishes=framevr::runeguide::Wishes();
+    const bool tracking=wishes&&wishes->session==gamestate::LocalPlayer();
     const float strength=beams::Strength(values[framevr::settings::LootBeamBrightness]);
     // Item units in the server's item table, the floor's beam-worthy ones within range of the
     // hero (bounded walk). The range is checked here, before the 64 slots fill: rares left
@@ -152,7 +156,15 @@ void __cdecl Scan(const D2RL::PluginContext*,void*) noexcept {
             uint32_t quality=0;int x=0,y=0;
             if(Read(unit+0x10,data)&&Read(data,quality)&&Read(unit+0x38,path)&&Read(path+0x10,x)&&Read(path+0x14,y)&&
                beams::InRange(x,y,hero[1],hero[3])) {
-                const auto beam=ClassifyItem(unit,header[1],quality,want);
+                auto beam=ClassifyItem(unit,header[1],quality,want);
+                if(tracking){
+                    const int rune=RuneOf(header[1]);
+                    if(rune&&wishes->missing[rune])beam=beams::Beam::Wishlist;
+                    else if(const auto base=wishes->bases.find(header[1]);base!=wishes->bases.end()){
+                        const auto sockets=framevr::runeguide::Target(unit,header[1])>>32;
+                        if(base->second&(1u<<sockets))beam=beams::Beam::Wishlist;
+                    }
+                }
                 if(beam!=beams::Beam::None)lying[kept++]={header[2],x,y,beam};
             }
         }

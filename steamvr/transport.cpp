@@ -3352,13 +3352,14 @@ void MenuPointer(const menus::Pad& controls) {
     runeButtonLit=onRune&&!wasBrowsing;
     const bool runeClick=runePress.Step(onRune&&focused,pressed,GetTickCount64());
     if(wasBrowsing){
+        runeBrowser.level=interactionInput.snapshot.experience.level;
         const float x=onRune?1280.f*(.5f+((hit.u-.5f)*surface.width-runeSpot.x)/runeSpot.width):-1.f;
         const float y=onRune?1024.f*(.5f+((hit.v-.5f)*surface.height+runeSpot.y)/runeSpot.height):-1.f;
         runeguide::Browse(*runeBook,runeBrowser,runeguide::Stock(gamestate::LocalPlayer()),nullptr,x,y,runeClick);
     }else if(runeClick){
         if(!runeBook||runeBook->empty())
             runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
-        runeBrowser.open=true;runeBrowser.entry=-1;runeBrowser.hover=0;
+        runeBrowser.open=true;runeBrowser.entry=-1;runeBrowser.hover=0;runeBrowser.picker=false;
     }
     const bool runeOwns=wasBrowsing||onRune||runePress.Held();
     const bool surfaceHit=pointerHit;
