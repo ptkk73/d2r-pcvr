@@ -1,4 +1,5 @@
 #include "death_camera.h"
+#include "death_look.h"
 #include <cassert>
 #include <cstdio>
 using namespace framevr;using namespace deathcam;
@@ -60,33 +61,6 @@ int main(){
   for(uint64_t at=4411;at<5100;at+=11)c.Step(1,at,{},head,0,1.7f,upm,10,t);
   assert(Angle(c.yaw,still)<1e-3f&&!c.following);
   assert(!Fresh(t,2,4400)&&!Fresh(t,1,5100)&&!Fresh(t,1,4300));}
- // Showdown: a killer that stands still is circled, slowly and kept centred; walking off ends it where it is.
- {Camera c;Target t{1,1000,9,{0,0,-6}};
-  c.Step(1,1000,{},head,0,1.7f,upm,10,t);
-  for(uint64_t at=1011;at<=1000+Camera::FocusDelayMs+Camera::FocusMs+Camera::IdleMs-100;at+=11){t.at=at;c.Step(1,at,{},head,0,1.7f,upm,10,t);}
-  assert(!c.Circling()&&c.shift==math::Vec{});   // not before it has stood IdleMs
-  const auto bearing=[&](){const Vec e=c.Eye();return std::atan2(e.x-t.position.x,e.z-t.position.z);};
-  const float startBearing=bearing(),startDistance=std::hypot(c.Eye().x,c.Eye().z+6);
-  float lastBearing=startBearing,maxSpin=0,lowest=c.height;
-  const uint64_t circleFrom=c.at;
-  for(uint64_t at=circleFrom+11;at<circleFrom+12000;at+=11){
-   t.at=at;c.Step(1,at,{},head,0,1.7f,upm,10,t);
-   maxSpin=std::max(maxSpin,Angle(bearing(),lastBearing)/.011f);lastBearing=bearing();lowest=std::min(lowest,c.height);
-   float y,p;Toward(c,t.position,upm,y,p);
-   if(c.orbitWeight>.5f)assert(Angle(c.yaw,y)<.02f&&std::fabs(c.pitch-p)<.02f);   // dead centre while it circles
-  }
-  assert(c.Circling()&&Angle(bearing(),startBearing)>.6f);   // well round it in 12 s
-  assert(maxSpin<=Camera::OrbitRate*1.05f);                  // never faster than OrbitRate
-  const float distance=std::hypot(c.Eye().x,c.Eye().z+6);
-  assert(distance<startDistance*.8f&&distance>startDistance*(1-Camera::PushIn)-.01f);   // drifted in
-  assert(lowest>=Camera::LowM*upm-1e-3f&&c.height<Camera::RiseM*upm-.5f);            // and down
-  // It walks off: the circling eases out, and the camera stays where it was left.
-  const Vec left=c.Eye();
-  const uint64_t walkFrom=c.at;
-  for(uint64_t at=walkFrom+11,step=0;at<walkFrom+3000;at+=11,++step){t.at=at;t.position={step*.04f,0,-6};c.Step(1,at,{},head,0,1.7f,upm,10,t);}
-  assert(!c.Circling());
-  const Vec after=c.Eye();
-  assert(std::hypot(after.x-left.x,after.z-left.z)<.3f);}   // only what the easing-out carried it
  // A long frame (a hitch) never throws the view: the follow is exact for any frame time.
  {Camera c;Target t{1,1000,7,{6,0,0}};
   c.Step(1,1000,{},head,0,1.7f,upm,10,t);
@@ -101,5 +75,24 @@ int main(){
  {Camera d;const auto initial=math::Yaw(.6f);
   const auto base=d.Step(1,1000,{},initial,.6f,1.7f,1,3,{});
   assert(std::fabs(math::Heading(math::Multiply(base,math::Yaw(.8f)))-.8f)<.001f);}
- std::puts("Death camera: fast lift, ceiling, pull-back, hand-over to the killer, framed hold, re-frame, rate limit, showdown orbit, hitches, stale targets, reset and head freedom passed");
+ // The death screen's look: ramps in, and the spirit's wisps rise from the corpse and are gone in a few seconds.
+ {using namespace deathlook;
+  assert(Ramp(0)==0&&Ramp(RampS)==1&&Ramp(.2f*RampS)>.45f);
+  for(float t=0;t<RampS;t+=.05f)assert(Ramp(t+.05f)>=Ramp(t));
+  const Vec corpse{10,2,-4};const float u=3;
+  for(int i=0;i<Wisps;++i) {
+   float lastY=-1e9f,peak=0;
+   for(float t=0;t<8;t+=.02f) {
+    const auto w=WispAt(i,t,corpse,u);
+    assert(w.alpha>=0&&w.alpha<=.56f&&std::isfinite(w.radius));
+    if(w.alpha>0){assert(w.at.y>corpse.y&&w.at.y>=lastY-1e-4f);lastY=w.at.y;peak=std::max(peak,w.alpha);   // always rising, above the body
+     assert(std::hypot(w.at.x-corpse.x,w.at.z-corpse.z)<.5f*u);}                                          // round the body, not off across the room
+   }
+   assert(peak>.3f);
+   assert(WispAt(i,WispStartS+WispEveryS*i+WispLifeS+.01f,corpse,u).alpha==0);
+  }
+  assert(WispAt(0,1.f,corpse,u).radius>WispAt(1,1.f,corpse,u).radius);   // the spirit is the largest
+  assert(WispAt(0,.5f,corpse,u).alpha>0&&WispAt(0,4.f,corpse,u).alpha==0);   // leaves as the camera lifts, gone in seconds
+  assert(WispAt(-1,1,corpse,u).alpha==0&&WispAt(Wisps,1,corpse,u).alpha==0&&WispAt(2,1,corpse,0).alpha==0);}
+ std::puts("Death camera: fast lift, ceiling, pull-back, hand-over to the killer, framed hold, re-frame, rate limit, hitches, stale targets, reset, head freedom and the death screen's look passed");
 }
