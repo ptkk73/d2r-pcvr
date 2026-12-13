@@ -80,6 +80,7 @@ bool InCollectionBand(uint32_t sharedStashPage);
 uint32_t RunewordRecordOf(const D2RL::Items::ItemInfo& item);
 // A base item's type and every type above it ("swor blde mele weap"), from the game's tables.
 std::string ItemTypeChain(uint32_t code);
+bool CoversCell(const D2RL::Items::ItemInfo& item,int x,int y);
 std::wstring ItemTablesPath();
 std::vector<uint32_t> BaseCodes();
 std::array<int,5> SocketLimits(uint32_t code);

@@ -465,7 +465,8 @@ void Typed(uintptr_t extra){
 }
 void UseController(){pointerFocus=false;pointerOnControl=false;ItemHover(false);}
 void ItemHover(bool active,bool hit,bool dragging){
-    if(!active||!hit||dragging){++hoverGeneration;framevr::runeguide::hoveredAt.store(0);}
+    if(!active||!hit||dragging)++hoverGeneration;
+    if(dragging)framevr::runeguide::hoveredAt.store(0);
     tooltipTiming=int(vrsettings::Read().values[framevr::settings::TooltipTiming]);
     itemHover.Update(GetTickCount64(),active,hit,dragging);
 }
