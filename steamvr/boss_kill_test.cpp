@@ -1,0 +1,66 @@
+#include "boss_kill.h"
+#include <cstdio>
+#include <cstdlib>
+using namespace framevr;
+static void Check(bool b,const char* label){if(!b){std::fprintf(stderr,"FAIL: %s\n",label);std::exit(1);}}
+static bool Near(float a,float b,float e=1e-4f){return std::fabs(a-b)<=e;}
+int main() {
+    using namespace bosskill;
+    {   // Who counts: the act bosses by their flag, the ubers and Diablo Clone by row.
+        Check(Boss(156,true)&&Boss(243,true)&&Boss(544,true),"act bosses (primeevil)");
+        for(uint32_t id=704;id<=709;++id)Check(Boss(id,false),"every uber");
+        Check(Boss(333,false),"Diablo Clone");
+        Check(!Boss(0,false)&&!Boss(250,false)&&!Boss(703,false)&&!Boss(710,false),"anything else is not a boss");
+    }
+    {   // The drain: none before the blow, up within InS, held, gone by EndS.
+        Check(DrainAt(-.1f)==0&&DrainAt(0)==0,"nothing before the blow");
+        Check(DrainAt(InS*.5f)>0&&DrainAt(InS*.5f)<Drain,"rising");
+        Check(Near(DrainAt(InS),Drain)&&Near(DrainAt(HoldS),Drain),"held at its strength");
+        Check(DrainAt((HoldS+EndS)/2)>0&&DrainAt((HoldS+EndS)/2)<Drain,"snapping back");
+        Check(DrainAt(EndS)==0&&DrainAt(5)==0,"gone as the loot falls");
+        Check(DrainAt(NAN)==0&&!Active(NAN)&&!Active(EndS)&&Active(0)&&Active(1),"active only in the moment");
+        Check(EndS<=1.6f,"short: never slows a run");
+        float was=0;for(float t=0;t<=HoldS;t+=.01f){Check(DrainAt(t)>=was-1e-6f,"never dips while it rises");was=DrainAt(t);}
+    }
+    {   // The game's sound: down fast, back by EndS, never louder than its own.
+        Check(VolumeAt(-1)==1&&VolumeAt(EndS)==1,"its own level outside the moment");
+        Check(Near(VolumeAt(DuckInS),Duck)&&Near(VolumeAt(HoldS),Duck),"turned down while held");
+        for(float t=0;t<2;t+=.01f)Check(VolumeAt(t)>=Duck-1e-6f&&VolumeAt(t)<=1,"within its own level and the duck");
+    }
+    {   // The beats: louder for the turned-down sound, capped as the heartbeat is.
+        Check(Near(BeatVolume(1),1/Duck)&&BeatVolume(10)==4&&BeatVolume(0)==0&&BeatVolume(NAN)==0,"beat volume");
+        const auto source=heartbeat::BuiltIn();
+        const auto pcm=Beats(source,1);
+        const size_t lead=size_t(std::lround(BeatLeadS*heartbeat::Rate)),period=size_t(std::lround(heartbeat::Rate*60.0/BeatBpm));
+        Check(pcm.size()==lead+2*period,"a lead, then two beat periods");
+        bool quiet=true;for(size_t i=0;i<lead;++i)quiet=quiet&&pcm[i]==0;
+        Check(quiet,"silent until the first beat");
+        int first=0,second=0;
+        for(size_t i=lead;i<lead+period;++i)first=std::max(first,std::abs(int(pcm[i])));
+        for(size_t i=lead+period;i<pcm.size();++i)second=std::max(second,std::abs(int(pcm[i])));
+        Check(first>20000&&first==second,"two equal, loud beats");
+        Check(Beats(source,0).empty()&&Beats(heartbeat::Pcm{},1).empty(),"off or no sound: nothing");
+        heartbeat::Pcm stereo{22050,2,std::vector<int16_t>(4000,1000)};
+        Check(Beats(stereo,1).size()%2==0&&Beats(stereo,1).size()>=size_t(std::lround(BeatLeadS*22050))*2,"stereo stays in frames");
+    }
+    {   // Where the boss is in an eye: straight ahead is the middle.
+        const math::Fov fov{-.8f,.8f,-.8f,.8f};
+        float u=0,v=0,depth=0;
+        Check(EyeUv({0,0,0},{0,0,0,1},fov,{0,0,-5},u,v,depth)&&Near(u,.5f)&&Near(v,.5f)&&Near(depth,5),"ahead: the middle");
+        Check(EyeUv({0,0,0},{0,0,0,1},fov,{1,1,-5},u,v,depth)&&u>.5f&&v<.5f,"right and up: right and above");
+        Check(!EyeUv({0,0,0},{0,0,0,1},fov,{0,0,5},u,v,depth),"behind: nowhere");
+        Check(!EyeUv({0,0,0},{0,0,0,1},{0,0,0,0},{0,0,-5},u,v,depth),"no field of view: nowhere");
+        const auto c=PoolCentre(100,200,0,4);
+        Check(Near(c.x,100)&&Near(c.z,200)&&Near(c.y,PoolUpM*4),"on flat ground: the grid place, raised");
+        const auto h=PoolCentre(100,200,10,4);
+        Check(Near(h.x,100+10*coordinates::GroundShear)&&Near(h.y,10+PoolUpM*4),"on raised ground: sheared as the renderer does");
+    }
+    {   // One moment per boss.
+        Moments m;
+        Check(m.Start(7,1000),"the first");
+        Check(!m.Start(7,1000+AgainMs-1),"the same boss again: no");
+        Check(m.Start(8,1500),"another boss (Uber Tristram): yes");
+        Check(m.Start(7,1500+AgainMs),"long after: yes");
+    }
+    std::puts("boss kill moment: ok");
+}

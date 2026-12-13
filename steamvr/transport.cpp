@@ -13,6 +13,8 @@
 #include <reshade.hpp>
 #include <xinput.h>
 #include <mmsystem.h>
+#include <mmdeviceapi.h>
+#include <audiopolicy.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -82,6 +84,7 @@
 #include "guard_strain.h"
 #include "guard_strain_paint.h"
 #include "heartbeat.h"
+#include "boss_kill.h"
 #include "campfire_audio.h"
 #include "wrist_compass.h"
 #include "panel_atlas.h"
@@ -557,6 +560,67 @@ void PlayGuardBreak() {
     for(size_t i=0;i<pcm.size();++i)pcm[i]=int16_t(std::lround(heartbeat::Limit(float(source->samples[i])*gain/32768.f)*32767.f));
     breakStream.Reap();
     if(!breakStream.Queue(source->rate,source->channels,std::move(pcm)))Say("Frame guard break: sound did not play");
+}
+// The boss kill moment (boss_kill.h): the killing blow on an act boss or an
+// uber, seen at the game's mode setter (vr/melee.cpp, BossKilled). The frame
+// thread plays its two beats and the eye passes draw its drain.
+std::atomic<bool> bossKillOn{true};   // [gameplay] boss_kill_moment
+std::mutex bossMutex;
+struct BossMoment {uint32_t id=0,classId=0;float x=0,z=0;ULONGLONG at=0;uint64_t serial=0;bool ok=false;};
+BossMoment bossMoment;bosskill::Moments bossMoments;   // under bossMutex
+uint64_t bossBeatsQueued=0;   // frame thread: the moment whose beats were queued
+HeartStream bossStream;       // the beats' own stream: the low-life heartbeat never cuts them off
+std::atomic<bool> bossDucking{false};
+// The game's sound turned down for the moment and back (bosskill::VolumeAt):
+// this process's audio sessions on every active output, through Windows' own
+// per-application volume (the Volume Mixer's slider), each put back exactly
+// as it was. Its own thread, so COM and the session walk never cost a frame.
+void DuckGameSound(ULONGLONG start) {
+    if(bossDucking.exchange(true))return;   // a second boss within the moment keeps the first's
+    const HRESULT co=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    // The audio interfaces' ids, spelled out: no __uuidof needed from the headers.
+    static const CLSID enumeratorClass={0xbcde0395,0xe52f,0x467c,{0x8e,0x3d,0xc4,0x57,0x92,0x91,0x69,0x2e}};
+    static const IID enumeratorId={0xa95664d2,0x9614,0x4f35,{0xa7,0x46,0xde,0x8d,0xb6,0x36,0x17,0xe6}};
+    static const IID managerId={0x77aa99a0,0x1bd6,0x484f,{0x8b,0xc7,0x2c,0x65,0x4c,0x9a,0x9b,0x6f}};
+    static const IID control2Id={0xbfb7ff88,0x7239,0x4fc9,{0x8f,0xa2,0x07,0xc9,0x50,0xbe,0x9c,0x6d}};
+    static const IID volumeId={0x87ce5498,0x68d6,0x44e5,{0x92,0x15,0x6d,0xa4,0x7e,0xf8,0x83,0xd8}};
+    struct Session {ComPtr<ISimpleAudioVolume> volume;float level=1;};
+    std::vector<Session> sessions;
+    {
+        ComPtr<IMMDeviceEnumerator> devices;ComPtr<IMMDeviceCollection> outputs;UINT count=0;
+        if(SUCCEEDED(CoCreateInstance(enumeratorClass,nullptr,CLSCTX_ALL,enumeratorId,reinterpret_cast<void**>(devices.GetAddressOf())))&&
+           SUCCEEDED(devices->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&outputs))&&SUCCEEDED(outputs->GetCount(&count))) {
+            const DWORD self=GetCurrentProcessId();
+            for(UINT d=0;d<count&&d<16;++d) {
+                ComPtr<IMMDevice> output;ComPtr<IAudioSessionManager2> manager;ComPtr<IAudioSessionEnumerator> list;int n=0;
+                if(FAILED(outputs->Item(d,&output))||FAILED(output->Activate(managerId,CLSCTX_ALL,nullptr,reinterpret_cast<void**>(manager.GetAddressOf())))||
+                   FAILED(manager->GetSessionEnumerator(&list))||FAILED(list->GetCount(&n)))continue;
+                for(int i=0;i<n&&i<256;++i) {
+                    ComPtr<IAudioSessionControl> control;ComPtr<IAudioSessionControl2> control2;Session session;DWORD pid=0;
+                    if(FAILED(list->GetSession(i,&control))||FAILED(control->QueryInterface(control2Id,reinterpret_cast<void**>(control2.GetAddressOf())))||
+                       FAILED(control2->GetProcessId(&pid))||pid!=self||
+                       FAILED(control->QueryInterface(volumeId,reinterpret_cast<void**>(session.volume.GetAddressOf())))||
+                       FAILED(session.volume->GetMasterVolume(&session.level))||!std::isfinite(session.level))continue;
+                    sessions.push_back(session);
+                }
+            }
+        }
+    }
+    if(sessions.empty())Say("Frame boss kill: the game's sound session was not found; it is not turned down (the beats still play)");
+    else {
+        for(;;) {
+            const auto now=GetTickCount64();
+            const float seconds=float(now>=start?now-start:0)*.001f;
+            if(seconds>=bosskill::EndS)break;
+            const float k=bosskill::VolumeAt(seconds);
+            for(auto& s:sessions)s.volume->SetMasterVolume(std::clamp(s.level*k,0.f,1.f),nullptr);
+            Sleep(15);
+        }
+        for(auto& s:sessions)s.volume->SetMasterVolume(s.level,nullptr);   // exactly as it was
+    }
+    sessions.clear();
+    if(SUCCEEDED(co))CoUninitialize();
+    bossDucking.store(false);
 }
 // The campfire's own sound (campfire_audio.h): the fire's roar and crackle while the character
 // screen's scene is up, and a whoosh with a flurry of crackles at a click on the fire. Its own
@@ -6432,6 +6496,18 @@ void Input() {
         heartStream.Reap();breakStream.Reap();   // breakStream: the guard-break bone snap
         heartbeat::Tuning heart;std::shared_ptr<const heartbeat::Pcm> source;const char* sourceName=nullptr;
         {std::lock_guard lock(heartMutex);heart=heartTuning;source=heartSource;sourceName=heartSourceName;}
+        {   // The boss kill moment's two beats (boss_kill.h), once a moment, at once: the heartbeat's own
+            // sound, at its % (or the default 200 % with the low-life heartbeat Off) x the game's volume.
+            bossStream.Reap();
+            BossMoment boss;{std::lock_guard lock(bossMutex);boss=bossMoment;}
+            const auto now=GetTickCount64();
+            if(boss.ok&&boss.serial!=bossBeatsQueued) {
+                bossBeatsQueued=boss.serial;
+                const float volume=(heart.volume>0?heart.volume:2.f)*combat::GameVolume();
+                auto beats=source&&now>=boss.at&&now-boss.at<300?bosskill::Beats(*source,volume):std::vector<int16_t>{};
+                if(!beats.empty()&&!bossStream.Queue(source->rate,source->channels,std::move(beats)))Say("Frame boss kill: the heartbeats did not play");
+            }
+        }
         const auto& vitals=interactionInput.snapshot;
         const bool lifeKnown=vitals.vitalsKnown&&interaction::Fresh(vitals,interactionInput.session,interactionInput.at);
         const float life=lifeKnown?heartbeat::LifeLevel(vitals.health,vitals.maxHealth,int(hudSettings.values[settings::HeartbeatStart])):0.f;
@@ -8653,6 +8729,70 @@ bool TurnTarget(ID3D12Resource* image) {
     }
     return true;
 }
+// The boss kill moment's drain (boss_kill.h), drawn with the death screen's
+// look (TurnWarp::Look): the world toward gray, the boss kept in its colors in
+// a soft circle round it; nothing darkens. Its own TurnWarp, built at the
+// first boss, so never a descriptor an eye's interface or the turned eye uses.
+TurnWarp bossWarp;bool bossWarpTried=false;
+std::array<ComPtr<ID3D12Resource>,2> bossLookCopy;   // each eye's picture, read while the drain is drawn over it
+bool BossLookWanted() {
+    if(!bossKillOn.load()||panelMode)return false;
+    std::lock_guard lock(bossMutex);
+    const auto now=GetTickCount64();
+    return bossMoment.ok&&now>=bossMoment.at&&bosskill::DrainAt(float(now-bossMoment.at)*.001f)>0;
+}
+// target in `state` (and left so): an eye's picture, UNORM-compatible.
+bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,D3D12_RESOURCE_STATES state) {
+    if(!BossLookWanted())return false;
+    BossMoment m;{std::lock_guard lock(bossMutex);m=bossMoment;}
+    const auto now=GetTickCount64();
+    const float drain=now>=m.at?bosskill::DrainAt(float(now-m.at)*.001f):0.f;
+    if(!(drain>0))return false;
+    if(!bossWarpTried) {
+        bossWarpTried=true;
+        if(!bossWarp.Initialize(device.Get(),turnFormat,nullptr)||!bossWarp.LookReady())
+            Say("Frame boss kill: no color drain (its shader did not build); the sound and the heartbeats still play");
+    }
+    if(!bossWarp.LookReady())return false;
+    std::array<float,TurnWarp::LookConstants> k{};
+    k[0]=drain;   // amount.x; no spotlight (amount.y 0): nothing darkens round the boss
+    const auto& f=views[eye&1].fov;
+    k[8]=std::tan(f.angleRight)-std::tan(f.angleLeft);k[9]=std::tan(f.angleUp)-std::tan(f.angleDown);
+    if(!(k[8]>0&&k[9]>0))return false;
+    // The boss in its own colors: its place on the server's grid, on the hero's floor, in this eye.
+    const auto& w=viewWorld[eye&1];const float upm=stageWorld.upm;float u=0,v=0,depth=0;
+    if(w.ok&&upm>=1&&upm<=12&&bosskill::EyeUv(w.at,w.turn,{f.angleLeft,f.angleRight,f.angleDown,f.angleUp},
+                                              bosskill::PoolCentre(m.x,m.z,w.hero.y,upm),u,v,depth))
+        {k[2]=1;k[4]=u;k[5]=v;k[6]=bosskill::PoolM*upm/depth;}
+    const auto desc=target->GetDesc();
+    auto& copy=bossLookCopy[eye&1];
+    if(copy) {
+        const auto c=copy->GetDesc();
+        if(c.Width!=desc.Width||c.Height!=desc.Height||c.Format!=desc.Format){if(!WaitGpu())return false;copy.Reset();}
+    }
+    if(!copy) {
+        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        auto d=desc;d.Alignment=0;d.Flags=D3D12_RESOURCE_FLAG_NONE;d.MipLevels=1;d.DepthOrArraySize=1;
+        if(!Hr(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(&copy)),"create boss kill drain copy"))return false;
+    }
+    D3D12_RESOURCE_BARRIER b[2]{};
+    for(auto& x:b){x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;x.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;}
+    b[0].Transition.pResource=copy.Get();b[0].Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;b[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
+    b[1].Transition.pResource=target;b[1].Transition.StateBefore=state;b[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+    list->ResourceBarrier(state==D3D12_RESOURCE_STATE_COPY_SOURCE?1:2,b);
+    list->CopyResource(copy.Get(),target);
+    b[0].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;b[0].Transition.StateAfter=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    b[1].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_SOURCE;b[1].Transition.StateAfter=D3D12_RESOURCE_STATE_RENDER_TARGET;
+    list->ResourceBarrier(2,b);
+    const bool drawn=bossWarp.Look(device.Get(),list,copy.Get(),target,k,(eye&1)*2+int(frameSerial&1));
+    if(state!=D3D12_RESOURCE_STATE_RENDER_TARGET) {
+        b[1].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;b[1].Transition.StateAfter=state;
+        list->ResourceBarrier(1,&b[1]);
+    }
+    static bool told=false;
+    if(drawn&&!told){told=true;Say("Frame boss kill: the color drain drawn over each eye (first frame)");}
+    return drawn;
+}
 // The eye not drawn this frame, turned from its kept image to this frame's
 // head into its swapchain. False leaves it unacquired: its last released
 // image goes again at the pose it was drawn with.
@@ -8723,7 +8863,8 @@ bool TurnEye(int i) {
     // is turned into turnTarget, its interface laid over it there as the game
     // blends it (UNORM), and then it goes to its swapchain image.
     ID3D12Resource* image=e.images[e.index].texture;
-    const bool layered=layerKept[i]&&TurnTarget(image);
+    const bool bossLook=BossLookWanted();   // the boss kill moment's drain goes over the turned eye too
+    const bool layered=(layerKept[i]||bossLook)&&TurnTarget(image);
     turnWarp.Sharpen(turnsSharp.load());turnWarp.Fill(turnsFill.load());turnWarp.Rims(turnsRims.load());
     const bool turned=turnWarp.Render(device.Get(),e.commands.Get(),turnImages[i].Get(),layered?turnTarget.Get():image,h,i,moving,fromDrawn);
     if(turnCapture.left>0){auto& c=turnCapture;c.noted=true;c.fromDrawn=fromDrawn;c.moved=moving;c.other=other;c.own=depth;c.turn=h;}
@@ -8733,7 +8874,8 @@ bool TurnEye(int i) {
         // Its own interface as its pass drew it, turned as its picture was:
         // each label where this eye last saw it, at its own depth, never moved
         // with the scene behind it or cut along a monster's edge.
-        LayInterface(e.commands.Get(),turnLayers[i].Get(),turnTarget.Get(),h,i*2,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if(bossLook)LayBossLook(e.commands.Get(),turnTarget.Get(),i,D3D12_RESOURCE_STATE_RENDER_TARGET);   // the world only: under the interface
+        if(layerKept[i])LayInterface(e.commands.Get(),turnLayers[i].Get(),turnTarget.Get(),h,i*2,D3D12_RESOURCE_STATE_RENDER_TARGET);
         D3D12_RESOURCE_BARRIER c[2]{};
         for(auto& x:c){x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;x.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;}
         c[0].Transition.pResource=turnTarget.Get();c[0].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;c[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -8961,6 +9103,9 @@ bool Copy(ID3D12Resource* src,Eye& e,reshade::api::command_queue* rq) {
     turnDepths[eye].ok=((keepDepth&&turnKept[eye])||IceArmorDepthWanted())&&KeepDepth(e.commands.Get(),int(eye));
     // and where the game's effects were in it (TurnDepth::keepEffects)
     if(keepDepth&&turnDepths[eye].ok)KeepEffects(e.commands.Get(),int(eye));else turnWarp.ForgetEffects(int(eye));
+    // The boss kill moment's drain, on the world only: after the picture is kept (TurnEye drains the
+    // turned eye itself) and under the game's interface.
+    LayBossLook(e.commands.Get(),src,int(eye),D3D12_RESOURCE_STATE_COPY_SOURCE);
     // By turns the game's interface was taken out of its picture: laid back as
     // the game lays it, before the headset and the window get the picture.
     uint32_t layerWidth=0,layerHeight=0;
@@ -11658,6 +11803,22 @@ void ConfigureHeartbeat(float volume,float bpmMin,float bpmMax,float fadeSeconds
                                 "Frame low-life heartbeat: ini WAV missing or not 16-bit PCM; synthesized beat"):
         embedded?"Frame low-life heartbeat: built-in recording":"Frame low-life heartbeat: recording missing; synthesized beat");
 }
+void ConfigureBossKill(bool on) {
+    if(bossKillOn.exchange(on)!=on||!on)Say(on?"Frame boss kill: on":"Frame boss kill: off ([gameplay] boss_kill_moment=0)");
+}
+void BossKilled(uint32_t unitId,uint32_t classId,float gridX,float gridZ) {
+    if(!bossKillOn.load()||!std::isfinite(gridX)||!std::isfinite(gridZ))return;
+    const auto now=GetTickCount64();
+    {
+        std::lock_guard lock(bossMutex);
+        if(!bossMoments.Start(unitId,now))return;
+        const uint64_t serial=bossMoment.serial+1;
+        bossMoment={unitId,classId,gridX,gridZ,now,serial,true};
+    }
+    try{std::thread(DuckGameSound,now).detach();}catch(...){Say("Frame boss kill: no thread to turn the game's sound down");}
+    char line[160];std::snprintf(line,sizeof line,"Frame boss kill: monster %u (class %u) fell at cell (%.1f, %.1f); the moment plays",unitId,classId,gridX*.5f,gridZ*.5f);
+    Say(line);
+}
 void ConfigureGuardBreakSound(float volume,const wchar_t* file) {
     const std::wstring path=file?file:L"";
     bool reload=false;
@@ -11966,7 +12127,7 @@ void Shutdown(bool preserveResolution) {
     for(auto& e:eyes){if(e.chain&&pDestroySwapchain)pDestroySwapchain(e.chain);e={};}
     mirrorSupported=mirrorMono=false;
     turnFrame=keepTurns=keepDepth=false;lastEyes={};viewBase={{{0,0,0,1},{0,0,0,1}}};viewWorld={};turnDepths={};turnCounts={};turnImages={};turnKept={};turnImagesFailed=turnWarpTried=false;turnWarp={};
-    turnLayers={};layerKept={};turnTarget.Reset();layersFailed=false;placesKept={};placesKeptCount=0;
+    turnLayers={};layerKept={};turnTarget.Reset();layersFailed=false;bossWarp={};bossWarpTried=false;bossLookCopy={};placesKept={};placesKeptCount=0;
     turnCapture.left=0;turnCapture.buffer.Reset();turnCapture.size=0;turnCapture.list.Reset();turnCapture.allocator.Reset();
     for(auto& s:handSpaces){if(s&&pDestroySpace)pDestroySpace(s);s=XR_NULL_HANDLE;}
     if(headSpace&&pDestroySpace)pDestroySpace(headSpace);if(space&&pDestroySpace)pDestroySpace(space);
