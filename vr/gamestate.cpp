@@ -65,6 +65,7 @@
 #include "logging.h"
 #include "panel_input.h"
 #include "rune_guide.h"
+#include <climits>
 #include <D2RLPlugin/game_rules.h>
 #include "collection_store.h"
 #include "../steamvr/collection_view.h"
@@ -762,10 +763,11 @@ void ProbeStashWidgets(const PluginContext* ctx) {
 Inventory::IterationAction __cdecl CountRunes(const PluginContext*,const Items::ItemInfo* item,void* data) noexcept {
     if(item) {
         const int rune=framevr::lootbeams::RuneNumber(item->code);
-        if(rune) {
-            auto& count=static_cast<framevr::runeguide::Snapshot*>(data)->counts[rune];
-            // Recipes have at most six sockets. Keep native stack quantities.
-            count+=std::clamp(int(item->quantity),1,6);
+        const int gem=framevr::runeguide::GemIndex(item->code);
+        if(rune||gem) {
+            auto& stock=*static_cast<framevr::runeguide::Snapshot*>(data);
+            auto& count=rune?stock.counts[rune]:stock.gems[gem];
+            count+=std::min(INT_MAX-count,std::max(1,int(item->quantity)));
         }
     }
     return Inventory::IterationAction::Continue;
@@ -934,7 +936,7 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     if(!rune&&stock.types.empty()&&!browsing&&!tracking)return;
     if(now>=next) {
         next=now+(tracking&&!target&&!browsing?1000:500);
-        stock.counts={};stock.session=player;
+        stock.counts={};stock.gems={};stock.session=player;
         Inventory::ItemFilter filter{};filter.structSize=Inventory::ItemFilterSize;
         using C=Items::ItemContainer;
         stock.known=true;

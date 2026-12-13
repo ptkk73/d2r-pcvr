@@ -3359,7 +3359,7 @@ void MenuPointer(const menus::Pad& controls) {
     }else if(runeClick){
         if(!runeBook||runeBook->empty())
             runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
-        runeBrowser.open=true;runeBrowser.entry=-1;runeBrowser.hover=0;runeBrowser.picker=false;
+        runeBrowser.open=true;runeBrowser.entry=-1;runeBrowser.cubePage=-1;runeBrowser.hover=0;runeBrowser.picker=false;
     }
     const bool runeOwns=wasBrowsing||onRune||runePress.Held();
     const bool surfaceHit=pointerHit;

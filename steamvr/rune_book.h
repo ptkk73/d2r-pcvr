@@ -15,6 +15,8 @@ using Book=std::vector<Page>;
 inline constexpr int PerPage=10;
 struct Browser {
     bool open=false,only=false,almost=false,pinned=false,levelOnly=false,picker=false;
+    bool cubeOnly=false;
+    int cubePage=-1;
     unsigned level=0;
     int kind=0,sockets=0,rune=0;
     int page=0,entry=-1,hover=0;

@@ -55,6 +55,22 @@ inline void PublishWishes(std::shared_ptr<const Wishlist> value){
     std::lock_guard lock(wishLock);
     wishes=std::move(value);
 }
+// Indexed by the rune produced. The six gem colors repeat every grade.
+// Flawless amethyst uses gzv in the game tables.
+inline constexpr const char* GemCodes[]={
+    "gcy","gcv","gcb","gcr","gcg","gcw",
+    "gfy","gfv","gfb","gfr","gfg","gfw",
+    "gsy","gsv","gsb","gsr","gsg","gsw",
+    "gly","gzv","glb","glr","glg","glw"
+};
+inline int GemIndex(uint32_t code){
+    if((code&255)!='g')return 0;
+    for(int i=0;i<24;++i){
+        const auto* c=GemCodes[i];
+        if(char(code>>8)==c[1]&&char(code>>16)==c[2])return 11+i;
+    }
+    return 0;
+}
 struct Snapshot {
     uint64_t session=0;
     uint64_t target=0;
@@ -66,6 +82,7 @@ struct Snapshot {
     std::string types;
     bool Preview()const{return rune||!types.empty();}
     std::array<int,34> counts{};
+    std::array<int,35> gems{};
     bool known=false;
     bool operator==(const Snapshot&)const=default;
 };
@@ -82,6 +99,7 @@ inline Snapshot Stock(uint64_t session) {
         if(session&&shown.session==session){
             stock.session=session;
             stock.counts=shown.counts;
+            stock.gems=shown.gems;
             stock.known=shown.known;
         }
     }

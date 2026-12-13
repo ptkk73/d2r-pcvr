@@ -125,9 +125,80 @@ inline Recipes Catalog(const collection::Library& library) {
     }
     return words;
 }
+inline int RuneCost(int output){return output>=22?2:3;}
+struct CubePlan {
+    unsigned mask=0; // socket positions supplied by upgrades
+    int made=0;
+    std::array<int,6> blockedGem{},blockedRune{};
+    std::array<int64_t,6> shortfall{};
+    std::array<int64_t,34> runes{};
+    std::array<int64_t,35> gems{};
+};
+// Each output has just one recipe. Work backwards in batches rather than
+// expanding a tree of individual transmutations. Reserve owned sockets first.
+inline CubePlan Plan(const std::vector<int>& sockets,const Snapshot& stock){
+    CubePlan result;
+    if(!stock.known||sockets.size()>6)return result;
+    auto runes=stock.counts;
+    auto gems=stock.gems;
+    unsigned missing=0;
+    for(size_t i=0;i<sockets.size();++i){
+        auto& count=runes[sockets[i]];
+        if(count)--count;else missing|=1u<<i;
+    }
+    // Prefer the lowest missing tier when two targets compete for materials.
+    // Failed attempts spend nothing, so later targets can still succeed.
+    for(int target=2;missing&&target<=33;++target)for(size_t i=0;i<sockets.size();++i){
+        if(!(missing&(1u<<i))||sockets[i]!=target)continue;
+        auto left=runes;
+        auto stones=gems;
+        auto trial=result;
+        int64_t needed=1;
+        for(int n=target;n>=2&&needed;--n){
+            if(n>=11){
+                int64_t cost=needed;
+                for(int g=n;g>=11&&cost;g-=6){
+                    const auto used=std::min<int64_t>(cost,stones[g]);
+                    stones[g]-=int(used);
+                    cost-=used;
+                    if(g>=17)trial.gems[g]+=cost;
+                    cost*=3;
+                }
+                if(cost){
+                    // Report the deficit at the requested grade, including
+                    // anything that lower-grade gems could have provided.
+                    result.blockedGem[i]=n;
+                    for(int g=n;g>=11;g-=6)cost=(cost+2)/3;
+                    result.shortfall[i]=cost;
+                    break;
+                }
+            }
+            trial.runes[n]+=needed;
+            needed*=RuneCost(n);
+            const auto used=std::min<int64_t>(needed,left[n-1]);
+            left[n-1]-=int(used);
+            needed-=used;
+            if(needed&&std::none_of(left.begin()+1,left.begin()+n-1,[](int count){return count>0;})){
+                result.blockedRune[i]=n-1;
+                break;
+            }
+        }
+        if(needed){
+            if(!result.blockedGem[i])result.shortfall[i]=needed;
+            continue;
+        }
+        trial.mask|=1u<<i;
+        ++trial.made;
+        result=trial;runes=left;gems=stones;
+        missing&=~(1u<<i);
+    }
+    return result;
+}
+
 inline void Order(settings::draw::Painter& p,std::string_view names,const std::vector<int>& sockets,
                   const Snapshot& stock,settings::draw::RectF box){
     using namespace settings::draw;
+    const auto plan=Plan(sockets,stock);
     auto remaining=stock.counts;
     std::string_view order=names;
     std::array<Span,6> spans{};
@@ -136,8 +207,9 @@ inline void Order(settings::draw::Painter& p,std::string_view names,const std::v
         if(count==6)break;
         const auto space=order.find(' ');
         const auto length=space==order.npos?order.size():space+1;
-        spans[count++]={order.substr(0,length),!stock.known?Color::Text:
-                        remaining[n]-- > 0?Color::Ok:Color::Danger};
+        const auto color=!stock.known?Color::Text:remaining[n]-- > 0?Color::Ok:
+                         (plan.mask&(1u<<count))?Color::Warn:Color::Danger;
+        spans[count++]={order.substr(0,length),color};
         order.remove_prefix(length);
     }
     p.Spans(spans.data(),count,TextStyle::Value,box,Align::Leading,false);
@@ -150,17 +222,57 @@ inline int Missing(const std::vector<int>& sockets,const Snapshot& stock){
     for(int n:sockets)if(--left[n]<0)++missing;
     return missing;
 }
-inline settings::draw::Color Status(int missing){
+inline settings::draw::Color Status(int missing,bool cube=false){
     using settings::draw::Color;
-    return missing<0?Color::Text:missing==0?Color::Ok:missing==1?Color::Gold:Color::Danger;
+    return missing<0?Color::Text:missing==0?Color::Ok:cube?Color::Warn:missing==1?Color::Changed:Color::Danger;
 }
 inline std::string RuneLabel(int n){
     return n?collection::RuneNames(std::string("r")+(n<10?"0":"")+std::to_string(n)):"Any rune";
 }
 
+inline std::string GemLabel(int index){
+    constexpr const char* grade[]={"Chipped ","Flawed ","","Flawless "};
+    constexpr const char* stone[]={"Topaz","Amethyst","Sapphire","Ruby","Emerald","Diamond"};
+    return std::string(grade[(index-11)/6])+stone[(index-11)%6];
+}
+struct CubeLine {std::string text;settings::draw::Color color;};
+inline std::vector<CubeLine> Instructions(const Page& word,const Snapshot& stock){
+    using settings::draw::Color;
+    std::vector<CubeLine> lines;
+    if(!stock.known)return {{"Inventory and stash counts unavailable",Color::Quiet}};
+    const auto plan=Plan(word.sockets,stock);
+    const auto qty=[](int64_t count,const std::string& name){
+        return std::to_string(count)+" x "+name;
+    };
+    // Aggregate identical recipes. Lower grades and tiers are always made first.
+    for(int g=17;g<=33;++g)if(const auto times=plan.gems[g])
+        lines.push_back({qty(3*times,GemLabel(g-6))+"  ->  "+qty(times,GemLabel(g)),Color::Magic});
+    for(int n=2;n<=33;++n)if(const auto times=plan.runes[n]){
+        auto input=qty(times*RuneCost(n),RuneLabel(n-1));
+        if(n>=11)input+="  +  "+qty(times,GemLabel(n));
+        lines.push_back({input+"  ->  "+qty(times,RuneLabel(n)),Color::Warn});
+    }
+    auto left=stock.counts;
+    for(size_t i=0;i<word.sockets.size();++i){
+        const int n=word.sockets[i];
+        if(left[n]-- > 0||(plan.mask&(1u<<i)))continue;
+        std::string recipe=n==1?"No lower rune":qty(RuneCost(n),RuneLabel(n-1));
+        if(n>=11)recipe+="  +  "+GemLabel(n);
+        lines.push_back({"Blocked   /   "+RuneLabel(n)+"   /   "+recipe,Color::Danger});
+        if(n>1){
+            const auto ingredient=plan.blockedGem[i]?GemLabel(plan.blockedGem[i]):RuneLabel(plan.blockedRune[i]);
+            lines.push_back({"Upgrade chain needs "+qty(plan.shortfall[i],ingredient)+" more",Color::Quiet});
+        }
+    }
+    if(lines.empty())lines.push_back({"All runes owned. No upgrades needed.",Color::Ok});
+    return lines;
+}
 inline std::string Progress(const Page& word,const Snapshot& stock,int missing){
     if(missing<0)return "Unknown";
     if(!missing)return "Ready";
+    const auto made=Plan(word.sockets,stock).made;
+    if(made==missing)return "Cube ready";
+    if(made)return std::to_string(made)+" can cube";
     if(missing==1){
         auto left=stock.counts;
         for(int n:word.sockets)if(--left[n]<0)return "Missing "+RuneLabel(n);
@@ -173,6 +285,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
                    settings::draw::Painter* painter=nullptr,float x=-1,float y=-1,bool click=false){
     using namespace settings::draw;
     std::vector<int> rows,missing(book.size());
+    std::vector<bool> cube(book.size());
     for(int i=0;i<int(book.size());++i){
         const auto& word=book[i];
         if(state.pinned&&!stock.pinned.ids.count(word.id))continue;
@@ -182,6 +295,9 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
         if(state.rune&&std::find(word.sockets.begin(),word.sockets.end(),state.rune)==word.sockets.end())continue;
         missing[i]=Missing(word.sockets,stock);
         if((state.only&&missing[i]!=0)||(state.almost&&missing[i]!=1))continue;
+        if(missing[i]>0&&(state.cubeOnly||painter))
+            cube[i]=Plan(word.sockets,stock).made==missing[i];
+        if(state.cubeOnly&&!cube[i])continue;
         rows.push_back(i);
     }
     // Book order is alphabetical. Preserve it for equal deficits.
@@ -193,6 +309,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
     const int pos=int(selected-rows.begin());
     const bool detail=state.entry>=0;
     if(detail)state.page=pos/PerPage;
+    else state.cubePage=-1;
     if(!painter)state.hover=0;
     auto button=[&](int id,RectF r,const std::string& label,bool enabled=true){
         if(!painter&&enabled&&x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h)state.hover=id;
@@ -210,8 +327,8 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
         painter->TextFit(detail?book[state.entry].name:state.picker?"Choose a rune":"Runewords",
             TextStyle::Title,{32,16,545,76},Color::Gold);
         painter->TextFit(stock.pinned.saveFailed?"Could not save pins":!stock.known?"Inventory and stash counts unavailable":
-            detail?"Turquoise beams track missing runes and matching socketed bases":
-            "Inventory + stash   /   Sorted by missing runes   /   Matching base required",
+            detail&&state.cubePage>=0?"Use one recipe per transmutation. Quantities below are totals.":
+            "Inventory + stash   /   Green = owned    Yellow = cube upgrade    Red = missing",
             TextStyle::Value,{32,94,1216,46},stock.known&&!stock.pinned.saveFailed?Color::Text:Color::Warn);
     }
     if(button(1,{1010,18,240,74},detail||state.picker?"Back to list":"Close")){
@@ -243,7 +360,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
             const auto level=state.level;state={};state.open=true;state.level=level;return;
         }
         if(check(20,{26,150,300,72},"Craftable",state.only,stock.known)){
-            state.only=!state.only;state.almost=false;state.page=0;return;
+            state.only=!state.only;state.almost=false;state.cubeOnly=false;state.page=0;return;
         }
         if(check(21,{336,150,300,72},"Missing one",state.almost,stock.known)){
             state.almost=!state.almost;state.only=false;state.page=0;return;
@@ -261,7 +378,37 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
             state.sockets=state.sockets==6?0:state.sockets?state.sockets+1:2;state.page=0;return;
         }
         if(button(26,{646,232,300,72},RuneLabel(state.rune))){state.picker=true;return;}
-        if(painter)painter->TextFit(std::to_string(rows.size())+" matches",TextStyle::Value,{956,232,298,72},Color::Quiet,Align::Center);
+        if(check(27,{956,232,298,72},"Cube ready",state.cubeOnly,stock.known)){
+            state.cubeOnly=!state.cubeOnly;state.only=false;state.page=0;return;
+        }
+    }
+    if(detail&&button(28,{400,924,480,76},state.cubePage>=0?"Runeword bonuses":"Cube plan")){
+        state.cubePage=state.cubePage>=0?-1:0;return;
+    }
+    if(detail&&state.cubePage>=0){
+        const auto& word=book[state.entry];
+        const auto lines=Instructions(word,stock);
+        constexpr int per=9;
+        const int last=(int(lines.size())-1)/per;
+        state.cubePage=std::min(state.cubePage,last);
+        if(button(3,{30,924,350,76},"Previous steps",state.cubePage>0)){--state.cubePage;return;}
+        if(button(4,{900,924,350,76},"Next steps",state.cubePage<last)){++state.cubePage;return;}
+        if(!painter)return;
+        Order(*painter,word.order,word.sockets,stock,{36,148,1208,56});
+        painter->TextFit("Cube plan   /   "+std::to_string(state.cubePage+1)+" of "+std::to_string(last+1),
+            TextStyle::Strong,{36,212,700,54},Color::Gold);
+        painter->TextFit(Progress(word,stock,missing[state.entry]),TextStyle::Strong,{746,212,498,54},
+            Status(missing[state.entry],cube[state.entry]),Align::Trailing);
+        for(int j=0;j<per;++j){
+            const int i=state.cubePage*per+j;
+            if(i>=int(lines.size()))break;
+            const float top=280.f+65*j;
+            painter->Fill({30,top,1220,60},Color::StashNiche);
+            painter->TextFit(lines[i].text,TextStyle::Value,{50,top,1180,60},lines[i].color);
+        }
+        painter->TextFit("Runes already needed for this word are reserved.",TextStyle::Small,
+            {32,865,1216,48},Color::Quiet,Align::Center);
+        return;
     }
     const int current=detail?pos:state.page,total=detail?int(rows.size()):pages;
     const int direction=button(3,{30,924,350,76},"Previous",current>0)?-1:
@@ -271,7 +418,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
         else state.page+=direction;
         return;
     }
-    if(painter)painter->TextFit(std::to_string(current+1)+" / "+std::to_string(total),
+    if(painter&&!detail)painter->TextFit(std::to_string(current+1)+" / "+std::to_string(total)+"   ("+std::to_string(rows.size())+")",
         TextStyle::Strong,{390,924,500,76},Color::Text,Align::Center);
     if(detail){
         if(!painter)return;
@@ -280,7 +427,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
             " sockets   /   "+word.bases,TextStyle::Strong,{36,144,1208,50},Color::Gold);
         Order(*painter,word.order,word.sockets,stock,{36,194,888,52});
         painter->TextFit(Progress(word,stock,missing[state.entry]),TextStyle::Strong,
-            {930,194,314,52},Status(missing[state.entry]),Align::Trailing);
+            {930,194,314,52},Status(missing[state.entry],cube[state.entry]),Align::Trailing);
         float at=250,step=std::min(48.f,560.f/std::max(1,int(word.stats.size()+word.bonuses.size())));
         auto section=[&](const char* title,const std::vector<std::string>& lines,Color color){
             painter->TextFit(title,TextStyle::Strong,{36,at,1208,48},Color::Gold);
@@ -303,7 +450,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
         const float u=26+(j%2)*620,v=318+(j/2)*120;
         if(button(5+j,{u,v,608,112},"")){state.entry=i;return;}
         if(painter){
-            const auto color=Status(missing[i]);
+            const auto color=Status(missing[i],cube[i]);
             painter->Fill({u+4,v+4,600,104},Color::StashNiche);
             painter->Fill({u+4,v+4,5,104},color);
             const auto name=(stock.pinned.ids.count(word.id)?"* ":"")+word.name;
@@ -389,14 +536,15 @@ inline void PaintPotential(settings::draw::Painter& p,const Recipes& words,const
         if(group.empty())p.TextFit("No matching runewords",TextStyle::Small,{left+18,y,700,h},Color::Quiet);
         for(int i=0;i<int(group.size());++i)
             p.TextFit(group[i].word->name,TextStyle::Value,{left+10+(i%across)*width,y+(i/across)*step,width-14,step},
-                      Status(group[i].missing));
+                      Status(group[i].missing,group[i].missing>0&&Plan(group[i].word->sockets,stock).made==group[i].missing));
         y+=h+7;
     }
     p.Line(24,944,1256,944,Color::Gold,2);
     if(stock.known){
-        p.TextFit("Ready",TextStyle::Strong,{32,954,390,58},Color::Ok,Align::Center);
-        p.TextFit("Missing one",TextStyle::Strong,{430,954,420,58},Color::Gold,Align::Center);
-        p.TextFit("Missing 2+",TextStyle::Strong,{860,954,390,58},Color::Danger,Align::Center);
+        p.TextFit("Ready",TextStyle::Strong,{24,954,290,58},Color::Ok,Align::Center);
+        p.TextFit("Cube ready",TextStyle::Strong,{314,954,330,58},Color::Warn,Align::Center);
+        p.TextFit("Missing one",TextStyle::Strong,{644,954,320,58},Color::Changed,Align::Center);
+        p.TextFit("Missing 2+",TextStyle::Strong,{964,954,292,58},Color::Danger,Align::Center);
     }else p.TextFit("Rune counts unavailable",TextStyle::Value,{32,954,1216,58},Color::Warn,Align::Center);
 }
 
@@ -427,7 +575,7 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
     const auto total=std::to_string(rows.size());
     p.TextFit(stock.known?std::to_string(complete)+" of "+total+" complete":total+" recipes",
               TextStyle::Strong,{840,16,406,60},Color::Text,Align::Trailing);
-    p.TextFit(stock.known?"Inventory + stash   /   Runes in socket order":"Rune counts unavailable",
+    p.TextFit(stock.known?"Socket order   /   Green = owned    Yellow = cube upgrade    Red = missing":"Rune counts unavailable",
               TextStyle::Value,{32,77,1210,42},stock.known?Color::Text:Color::Warn);
     p.Line(24,128,1256,128,Color::Gold,2);
     if(rows.empty()) {
@@ -442,7 +590,7 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
         const float x=24+(i/perColumn)*width,y=142+(i%perColumn)*step;
         const auto& row=rows[i];
         const auto& word=*row.word;
-        const auto color=Status(row.missing);
+        const auto color=Status(row.missing,row.missing>0&&Plan(word.sockets,stock).made==row.missing);
         p.Fill({x+3,y,width-6,step-4},Color::StashNiche,.88f);
         p.Fill({x+3,y,5,step-4},color);
         const float top=(step-4)*.5f;
@@ -452,9 +600,10 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
     }
     p.Line(24,954,1256,954,Color::Gold,2);
     if(stock.known) {
-        p.TextFit("Ready",TextStyle::Strong,{32,960,390,54},Color::Ok,Align::Center);
-        p.TextFit("Missing one",TextStyle::Strong,{430,960,420,54},Color::Gold,Align::Center);
-        p.TextFit("Missing 2+",TextStyle::Strong,{860,960,390,54},Color::Danger,Align::Center);
+        p.TextFit("Ready",TextStyle::Strong,{24,960,290,54},Color::Ok,Align::Center);
+        p.TextFit("Cube ready",TextStyle::Strong,{314,960,330,54},Color::Warn,Align::Center);
+        p.TextFit("Missing one",TextStyle::Strong,{644,960,320,54},Color::Changed,Align::Center);
+        p.TextFit("Missing 2+",TextStyle::Strong,{964,960,292,54},Color::Danger,Align::Center);
     }
 }
 }
