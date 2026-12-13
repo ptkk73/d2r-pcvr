@@ -3360,7 +3360,7 @@ void MenuPointer(const menus::Pad& controls) {
     // Only the title takes focus. The rest of the passive card lets the
     // laser cross to another inventory slot without trapping the pointer.
     const auto runeNow=GetTickCount64();
-    const bool insideRune=spatialReady&&pointerHit&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
+    const bool insideRune=!gamestate::PauseOpen()&&spatialReady&&pointerHit&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
         !journalMode&&!chatShown&&!collection::TabWanted()&&!gamestate::CursorItemHeld()&&
         runeNow<runeUntil&&(runeBrowser.open||runeReady)&&runeSource.session==gamestate::LocalPlayer()&&
         respecbutton::Hit(runeSpot,surface.width,surface.height,hit.u,hit.v);
@@ -4017,7 +4017,7 @@ void MenuPointer(const menus::Pad& controls) {
         if(SendInput(1,&wheel,sizeof wheel)!=1)Say("Frame stats drag: scroll input refused");}
     const auto edges=panelMouse.Step(active,gamePointer,laserClick.Left()&&!scroll.consume,laserClick.Right());
     panelinput::ItemHover(active,gamePointer||parkOnTitle,panelMouse.down[0]||panelMouse.down[1]);
-    if(spatialMode&&!journalMode&&active&&gamePointer&&fieldX>=0&&fieldY>=0&&!runeOwns&&!collection::TabWanted()&&
+    if(spatialMode&&!gamestate::PauseOpen()&&!journalMode&&active&&gamePointer&&fieldX>=0&&fieldY>=0&&!runeOwns&&!collection::TabWanted()&&
        !panelMouse.down[0]&&!panelMouse.down[1]&&!gamestate::CursorItemHeld()&&uiWidth>0&&
        (gamestate::StashButtonsShown()||runeguide::inventoryOpen.load())){
         const auto& reading=stashnav::Last();
@@ -5847,7 +5847,11 @@ void Input() {
     bool focused=gameWindow&&GetForegroundWindow()==gameWindow;
     if(!settingsOwned&&(menuPressed||inventoryPressed)&&!focused)focused=FocusGameForUi();
     if(heldKeyScan&&(!focused||GetTickCount64()>=keyReleaseAt))ReleaseUiKey();
-    if(!settingsOwned&&!nativeUi&&focused&&menuPressed)PulseUiKey(VK_ESCAPE);
+    // Escape opened Pause. Native Start would open UISwitcher over it.
+    const bool paused=gamestate::PauseOpen();
+    if(paused)controls.buttons&=uint16_t(~menus::Start);
+    if(!settingsOwned&&!settingsChord&&focused&&((!nativeUi&&menuPressed)||
+       (paused&&(menuPressed||gripMenuPressed))))PulseUiKey(VK_ESCAPE);
     {   // The campfire's and the main menu's board (campfirePointer): Right B is Back - Escape to the game, which
         // closes what is open over the menu (the options behind the cog under Play could not be closed, owner
         // 2026-11-13). Not while the name keyboard is up nor with VR Settings open; on the press, once.
@@ -5874,7 +5878,7 @@ void Input() {
         }
         boardBackWas=down;
     }
-    if(!settingsOwned&&(!nativeUi||gripMenuPressed)&&inventoryPressed&&inWorld&&inWorld()) {
+    if(!paused&&!settingsOwned&&(!nativeUi||gripMenuPressed)&&inventoryPressed&&inWorld&&inWorld()) {
         // Keyboard shortcuts can be gated after switching input layouts or
         // panels. Queue the game's own panel actions on its UI thread instead.
         // This action targets D2R directly and only requires XR focus (checked
@@ -10959,7 +10963,7 @@ void EndPair() {
     const auto runeTime=GetTickCount64();
     const auto runeSession=gamestate::LocalPlayer();
     const bool menuGuide=spatialMode&&SurfacePlaced()&&!journalMode&&!gamestate::CursorItemHeld();
-    const bool guideAllowed=layer&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
+    const bool guideAllowed=layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
     if(!guideAllowed||!menuGuide||runeSource.session!=runeSession||runeTime>=runeUntil){
         runeBrowser.open=false;runeUntil=0;
     }
