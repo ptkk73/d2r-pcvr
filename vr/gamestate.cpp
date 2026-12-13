@@ -353,6 +353,7 @@ std::atomic<bool> g_journalOnly{false};
 std::atomic<bool> g_opaqueMenu{false};
 std::atomic<bool> g_upperBandMenu{false},g_deathMenu{false};
 std::atomic<bool> g_leatherMenu{false};
+std::atomic<bool> g_pauseOpen{false};
 std::atomic<bool> g_stashButtons{false};
 std::atomic<bool> g_statsButton{false};   // the tabbed menu alone: its Advanced Stats button (stats_button.h)
 // An item on the game's cursor (the laser picked it up in a menu), read with the hands
@@ -1010,6 +1011,11 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         session=player;classes={};stock={};next=0;guide::Publish({});guide::PublishWishes(nullptr);
     }
     if(player==InvalidPlayerHandle||!g_inventory||!g_inventory->forEachInventoryItem)return;
+    if(g_pauseOpen.load()){
+        guide::hoveredAt.store(0);guide::groundAt.store(0);
+        if(stock.target){stock.target=0;guide::Publish({});}
+        return;
+    }
     auto pointer=guide::Laser();
     const bool laser=(g_stashButtons.load()||guide::inventoryOpen.load())&&pointer.at&&(pointer.at>now||now-pointer.at<350);
     const bool ground=!laser&&!g_menu.load()&&!g_stashButtons.load()&&!guide::inventoryOpen.load();
@@ -1567,6 +1573,9 @@ SharedEvents::UiMessageAction __cdecl OnUiMessage(const PluginContext* ctx, cons
             [](const auto& name){return framevr::panels::UpperBand(name);}));
         g_opaqueMenu.store(std::any_of(g_panels.begin(),g_panels.end(),
             [](const auto& name){return framevr::panels::OpaqueBackground(name);}));
+        const bool paused=std::any_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("PauseLayout");});
+        const bool pauseChanged=g_pauseOpen.exchange(paused)!=paused;
+        if(paused)g_menuOpenUntil=0;
         g_leatherMenu.store(framevr::leather::OnSheet(g_panels));
         g_statsButton.store(framevr::statsbutton::Shown(g_panels));
 #ifdef D2RVR_NATIVE_OPENXR
@@ -1601,7 +1610,7 @@ SharedEvents::UiMessageAction __cdecl OnUiMessage(const PluginContext* ctx, cons
         }
         bool menu = false;
         for (const std::string& n : g_panels) if (IsMenuPanel(n)) { menu = true; break; }
-        if(menu!=before)++g_menuEpoch;
+        if(menu!=before||pauseChanged)++g_menuEpoch;
         g_menu.store(menu ? 1 : 0);
         int menus=0;bool quest=false;
         for(const auto& name:g_panels)if(IsMenuPanel(name)){++menus;quest=name.find("QuestLog")!=std::string::npos;}
@@ -1885,6 +1894,7 @@ bool OpaqueMenuOpen(){return g_opaqueMenu.load();}
 bool UpperBandMenuOpen(){return g_upperBandMenu.load();}
 bool DeathMenuOpen(){return g_deathMenu.load();}
 bool LeatherMenuOpen(){return g_leatherMenu.load();}
+bool PauseOpen(){return g_pauseOpen.load();}
 bool StashButtonsShown(){return g_stashButtons.load();}
 // All WidgetHandle values stay inside the SDK. Draw the persistent marks as
 // small XR layers so the loader's tab scissor cannot crop the overhanging +.
@@ -2169,6 +2179,10 @@ bool SetAutoMap(bool open) {
 
 void __cdecl FinishMenuOpen(const PluginContext* ctx,void*) noexcept {
     if(!g_menuOpenUntil)return;
+    if(g_pauseOpen.load()){
+        g_menuOpenUntil=0;
+        return;
+    }
     if(GetTickCount64()>=g_menuOpenUntil){g_menuOpenUntil=0;Log("gamestate: controller layout not ready; tabbed menu opening cancelled");return;}
 #ifdef D2RVR_NATIVE_OPENXR
     if(!panelinput::ControllerReady())return;
@@ -2181,6 +2195,7 @@ void __cdecl FinishMenuOpen(const PluginContext* ctx,void*) noexcept {
 }
 void __cdecl DispatchMenuToggle(const PluginContext* ctx,void*) noexcept {
     if(!g_widgets||!g_widgets->dispatchUiAction)return;
+    if(g_pauseOpen.load())return;
     // UISwitcher owns the selected page, ControllerOverlay, tabs, focus and
     // close lifecycle. Opening a bare inventory page bypasses that setup and
     // leaves detached pages/overlays after Back or tab changes.

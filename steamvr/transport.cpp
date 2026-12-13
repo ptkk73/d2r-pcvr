@@ -2691,7 +2691,7 @@ XrRect2Di slotHideRect{};   // the hide's rect in the static atlas, for its plac
 // a millimetre behind the head on each place nothing uses. layers and count are replaced; quads holds
 // the frame's changed quads and stand-ins. False when the copies failed: layers are left as they were.
 bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uint32_t& count,uint32_t capacity,
-                  std::array<XrCompositionLayerQuad,layerslots::PlaceCount>& quads,uint32_t& standIns,uint32_t optionalTail=0) {
+                  std::array<XrCompositionLayerQuad,layerslots::PlaceCount>& quads,uint32_t& standIns,uint32_t optionalTail,const XrCompositionLayerQuad* guideQuad) {
     using namespace layerslots;
     const int places=int(std::min<uint32_t>(capacity,uint32_t(PlaceCount)));
     std::array<Kind,32> kinds{};std::array<int,32> placeOf{};
@@ -2720,10 +2720,12 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
     // The last optionalTail pictures (the hit indicator's glows) are the least: last in, so they take only a place
     // nothing before them wanted, and one with no place left is simply not shown, not counted as left out.
     for(uint32_t i=count-std::min(optionalTail,count);i<count;++i)if(placeOf[i]<0)--left;
+    bool guideInD=false;
     std::array<const XrCompositionLayerBaseHeader*,32> placed{};
     std::array<SlotCopy,PlaceCount> copies{};size_t copyCount=0;
     for(uint32_t i=0;i<count;++i) {
         const int p=placeOf[i];if(p<0)continue;
+        if(p==1&&guideQuad&&layers[i]==reinterpret_cast<const XrCompositionLayerBaseHeader*>(guideQuad))guideInD=true;
         if(Copied(PlaceKind(p))) {
             auto q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
             const auto r=q.subImage.imageRect;const Cell cell=CellOf(p);const Fit fit=Centre(cell,r.extent.width,r.extent.height);
@@ -2778,11 +2780,9 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         char line[320];std::snprintf(line,sizeof line,"Frame layers: %d pictures left out over ten seconds (no free place of their size, or not from an atlas, the native menus or the map: CONTRIBUTING.md, Panels in the headset; this frame %d of %u)",leftSince,left,count);
         Say(line);leftSince=0;leftSaidAt=GetTickCount64()+10000;
     }
-    // OpenXR composites in list order, regardless of quad distance. Keep
-    // the large atlas slot (runeword card) above both leather and native UI.
-    // Permute the stand-ins too so SteamVR sees stable sizes on every frame.
+    // Only the actual hover card needs to composite above the native menu.
     static_assert(PlaceKind(1)==Kind::D&&PlaceKind(2)==Kind::Hide&&PlaceKind(3)==Kind::Ui);
-    if(places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
+    if(guideInD&&places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
     layers=placed;count=uint32_t(places);
     return true;
 }
@@ -3660,7 +3660,7 @@ void MenuPointer(const menus::Pad& controls) {
     // Only the title takes focus. The rest of the passive card lets the
     // laser cross to another inventory slot without trapping the pointer.
     const auto runeNow=GetTickCount64();
-    const bool insideRune=spatialReady&&pointerHit&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
+    const bool insideRune=!gamestate::PauseOpen()&&spatialReady&&pointerHit&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
         !journalMode&&!chatShown&&!collection::TabWanted()&&!gamestate::CursorItemHeld()&&
         runeNow<runeUntil&&(runeBrowser.open||runeReady)&&runeSource.session==gamestate::LocalPlayer()&&
         respecbutton::Hit(runeSpot,surface.width,surface.height,hit.u,hit.v);
@@ -4360,7 +4360,7 @@ void MenuPointer(const menus::Pad& controls) {
         if(SendInput(1,&wheel,sizeof wheel)!=1)Say("Frame stats drag: scroll input refused");}
     const auto edges=panelMouse.Step(active,gamePointer,laserClick.Left()&&!scroll.consume,laserClick.Right());
     panelinput::ItemHover(active,gamePointer||parkOnTitle,panelMouse.down[0]||panelMouse.down[1]);
-    if(spatialMode&&!journalMode&&active&&gamePointer&&fieldX>=0&&fieldY>=0&&!runeOwns&&!collection::TabWanted()&&
+    if(spatialMode&&!gamestate::PauseOpen()&&!journalMode&&active&&gamePointer&&fieldX>=0&&fieldY>=0&&!runeOwns&&!collection::TabWanted()&&
        !panelMouse.down[0]&&!panelMouse.down[1]&&!gamestate::CursorItemHeld()&&uiWidth>0&&
        (gamestate::StashButtonsShown()||runeguide::inventoryOpen.load())){
         const auto& reading=stashnav::Last();
@@ -6201,7 +6201,11 @@ void Input() {
     bool focused=gameWindow&&GetForegroundWindow()==gameWindow;
     if(!settingsOwned&&(menuPressed||inventoryPressed)&&!focused)focused=FocusGameForUi();
     if(heldKeyScan&&(!focused||GetTickCount64()>=keyReleaseAt))ReleaseUiKey();
-    if(!settingsOwned&&!nativeUi&&focused&&menuPressed)PulseUiKey(VK_ESCAPE);
+    // Escape opened Pause. Native Start would open UISwitcher over it.
+    const bool paused=gamestate::PauseOpen();
+    if(paused)controls.buttons&=uint16_t(~menus::Start);
+    if(!settingsOwned&&!settingsChord&&focused&&((!nativeUi&&menuPressed)||
+       (paused&&(menuPressed||gripMenuPressed))))PulseUiKey(VK_ESCAPE);
     {   // The campfire's and the main menu's board (campfirePointer): Right B is Back - Escape to the game, which
         // closes what is open over the menu (the options behind the cog under Play could not be closed, owner
         // 2026-11-13). Not while the name keyboard is up nor with VR Settings open; on the press, once.
@@ -6228,7 +6232,7 @@ void Input() {
         }
         boardBackWas=down;
     }
-    if(!settingsOwned&&(!nativeUi||gripMenuPressed)&&inventoryPressed&&inWorld&&inWorld()) {
+    if(!paused&&!settingsOwned&&(!nativeUi||gripMenuPressed)&&inventoryPressed&&inWorld&&inWorld()) {
         // Keyboard shortcuts can be gated after switching input layouts or
         // panels. Queue the game's own panel actions on its UI thread instead.
         // This action targets D2R directly and only requires XR focus (checked
@@ -11722,7 +11726,7 @@ void EndPair() {
     const auto runeTime=GetTickCount64();
     const auto runeSession=gamestate::LocalPlayer();
     const bool menuGuide=spatialMode&&SurfacePlaced()&&!journalMode&&!gamestate::CursorItemHeld();
-    const bool guideAllowed=layer&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
+    const bool guideAllowed=layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
     if(!guideAllowed||!menuGuide||runeSource.session!=runeSession||runeTime>=runeUntil){
         runeBrowser.open=false;runeUntil=0;
     }
@@ -12103,7 +12107,8 @@ void EndPair() {
     // Steady places (layer_slots.h): every place keeps one size, so SteamVR never remakes its copy of one
     // (each remake flashes across the view on SteamVR 2.19). Without the slot image, as before below.
     std::array<XrCompositionLayerQuad,layerslots::PlaceCount> slotQuads{};uint32_t standInCount=0;
-    const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&PlaceInSlots(layers,count,capacity,slotQuads,standInCount,hitShown);
+    const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&
+        PlaceInSlots(layers,count,capacity,slotQuads,standInCount,hitShown,guide.Preview()&&!groundGuide?&collectionPanel:nullptr);
     // Else each layer at a place whose SteamVR copy has its size, stand-ins between.
     std::array<XrCompositionLayerQuad,composition::MaxPlaces> standIns{};
     if(!slotted&&!padQuads&&headSpace&&pointerChain&&count) {
