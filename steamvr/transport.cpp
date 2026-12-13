@@ -2583,6 +2583,11 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         char line[320];std::snprintf(line,sizeof line,"Frame layers: %d pictures left out over ten seconds (no free place of their size, or not from an atlas, the native menus or the map: CONTRIBUTING.md, Panels in the headset; this frame %d of %u)",leftSince,left,count);
         Say(line);leftSince=0;leftSaidAt=GetTickCount64()+10000;
     }
+    // OpenXR composites in list order, regardless of quad distance. Keep
+    // the large atlas slot (runeword card) above both leather and native UI.
+    // Permute the stand-ins too so SteamVR sees stable sizes on every frame.
+    static_assert(PlaceKind(1)==Kind::D&&PlaceKind(2)==Kind::Hide&&PlaceKind(3)==Kind::Ui);
+    if(places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
     layers=placed;count=uint32_t(places);
     return true;
 }
