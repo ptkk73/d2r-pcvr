@@ -2508,7 +2508,8 @@ XrRect2Di slotHideRect{};   // the hide's rect in the static atlas, for its plac
 // a millimetre behind the head on each place nothing uses. layers and count are replaced; quads holds
 // the frame's changed quads and stand-ins. False when the copies failed: layers are left as they were.
 bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uint32_t& count,uint32_t capacity,
-                  std::array<XrCompositionLayerQuad,layerslots::PlaceCount>& quads,uint32_t& standIns) {
+                  std::array<XrCompositionLayerQuad,layerslots::PlaceCount>& quads,uint32_t& standIns,
+                  const XrCompositionLayerQuad* guideQuad) {
     using namespace layerslots;
     const int places=int(std::min<uint32_t>(capacity,uint32_t(PlaceCount)));
     std::array<Kind,32> kinds{};std::array<int,32> placeOf{};
@@ -2530,10 +2531,12 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         kinds[i]=k;
     }
     const int left=Assign(kinds.data(),int(count),places,placeOf.data());
+    bool guideInD=false;
     std::array<const XrCompositionLayerBaseHeader*,32> placed{};
     std::array<SlotCopy,PlaceCount> copies{};size_t copyCount=0;
     for(uint32_t i=0;i<count;++i) {
         const int p=placeOf[i];if(p<0)continue;
+        if(p==1&&guideQuad&&layers[i]==reinterpret_cast<const XrCompositionLayerBaseHeader*>(guideQuad))guideInD=true;
         if(Copied(PlaceKind(p))) {
             auto q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
             const auto r=q.subImage.imageRect;const Cell cell=CellOf(p);const Fit fit=Centre(cell,r.extent.width,r.extent.height);
@@ -2583,11 +2586,9 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         char line[320];std::snprintf(line,sizeof line,"Frame layers: %d pictures left out over ten seconds (no free place of their size, or not from an atlas, the native menus or the map: CONTRIBUTING.md, Panels in the headset; this frame %d of %u)",leftSince,left,count);
         Say(line);leftSince=0;leftSaidAt=GetTickCount64()+10000;
     }
-    // OpenXR composites in list order, regardless of quad distance. Keep
-    // the large atlas slot (runeword card) above both leather and native UI.
-    // Permute the stand-ins too so SteamVR sees stable sizes on every frame.
+    // Only the actual hover card needs to composite above the native menu.
     static_assert(PlaceKind(1)==Kind::D&&PlaceKind(2)==Kind::Hide&&PlaceKind(3)==Kind::Ui);
-    if(places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
+    if(guideInD&&places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
     layers=placed;count=uint32_t(places);
     return true;
 }
@@ -11293,7 +11294,8 @@ void EndPair() {
     // Steady places (layer_slots.h): every place keeps one size, so SteamVR never remakes its copy of one
     // (each remake flashes across the view on SteamVR 2.19). Without the slot image, as before below.
     std::array<XrCompositionLayerQuad,layerslots::PlaceCount> slotQuads{};uint32_t standInCount=0;
-    const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&PlaceInSlots(layers,count,capacity,slotQuads,standInCount);
+    const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&
+        PlaceInSlots(layers,count,capacity,slotQuads,standInCount,guide.Preview()&&!groundGuide?&collectionPanel:nullptr);
     // Else each layer at a place whose SteamVR copy has its size, stand-ins between.
     std::array<XrCompositionLayerQuad,composition::MaxPlaces> standIns{};
     if(!slotted&&!padQuads&&headSpace&&pointerChain&&count) {

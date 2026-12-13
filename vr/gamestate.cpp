@@ -2120,6 +2120,10 @@ bool SetAutoMap(bool open) {
 
 void __cdecl FinishMenuOpen(const PluginContext* ctx,void*) noexcept {
     if(!g_menuOpenUntil)return;
+    if(std::any_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("PauseLayout");})){
+        g_menuOpenUntil=0;
+        return;
+    }
     if(GetTickCount64()>=g_menuOpenUntil){g_menuOpenUntil=0;Log("gamestate: controller layout not ready; tabbed menu opening cancelled");return;}
 #ifdef D2RVR_NATIVE_OPENXR
     if(!panelinput::ControllerReady())return;
@@ -2132,6 +2136,15 @@ void __cdecl FinishMenuOpen(const PluginContext* ctx,void*) noexcept {
 }
 void __cdecl DispatchMenuToggle(const PluginContext* ctx,void*) noexcept {
     if(!g_widgets||!g_widgets->dispatchUiAction)return;
+    // Back out of pause instead of stacking another controller menu over it.
+    for(const auto& name:g_panels)if(name.starts_with("PauseLayout")){
+        g_menuOpenUntil=0;
+        const std::string pause=name;
+        Widgets::UiAction close{};close.structSize=sizeof close;
+        close.target="PanelManager";close.text=pause.c_str();close.command="ClosePanel";
+        g_widgets->dispatchUiAction(ctx,&close);
+        return;
+    }
     // UISwitcher owns the selected page, ControllerOverlay, tabs, focus and
     // close lifecycle. Opening a bare inventory page bypasses that setup and
     // leaves detached pages/overlays after Back or tab changes.

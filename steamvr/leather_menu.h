@@ -28,6 +28,8 @@ inline bool SheetPanel(std::string_view name) {
     return name=="UISwitcher"||name.starts_with("HoradricCube")||name.starts_with("AdvancedStats");
 }
 inline bool RoomPanel(std::string_view name) {
+    // Pause can stay open across UISwitcher and NPC panel transitions.
+    if(name.starts_with("PauseLayout"))return true;
     for(auto key:{"Vendor","Trade","Gamble","Bank","Stash","Waypoint","Imbue","HireMenu","ScrollSpeech","ScrollOfInifuss"})
         if(name.starts_with(key))return true;
     return name=="NpcDialogPanel";
