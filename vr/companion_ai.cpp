@@ -67,6 +67,10 @@ std::atomic<unsigned> g_unstuckEvents{0};
 std::atomic<unsigned> g_tacticalMoveEvents{0};
 std::atomic<unsigned> g_peelEvents{0};
 std::atomic<bool> g_peelEnabled{true};
+// Merc stance ([gameplay] companion_stance) and Aggressive's current quarry (0 none).
+std::atomic<uint8_t> g_stance{uint8_t(framevr::companionai::MercStance::Balanced)};
+std::atomic<uint32_t> g_stanceSeekTargetId{0};
+std::atomic<unsigned> g_stanceRegroupEvents{0};
 
 // Cached server state for lock-free cross-thread queries (VR gesture thread -> game thread)
 std::atomic<uint32_t> g_lastHirelingId{0};
@@ -129,7 +133,9 @@ int EffectiveDetectRange() {
     if (g_inRetreatState.load(std::memory_order_relaxed)) {
         return framevr::companionai::DefaultDetectRange;
     }
-    return framevr::companionai::ComputeCompanionDetectRange(enemysight::AppliedPercent());
+    return framevr::companionai::StanceDetectRange(
+        framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed)),
+        framevr::companionai::ComputeCompanionDetectRange(enemysight::AppliedPercent()));
 }
 
 void SyncBanks(const PluginContext* ctx) {
@@ -297,6 +303,7 @@ void InvalidateTacticalContextOnMissingUnit(uintptr_t playerRoom) noexcept {
         ReleaseSRWLockExclusive(&g_tacticalLock);
     }
     g_activePeelTargetId.store(0, std::memory_order_relaxed);
+    g_stanceSeekTargetId.store(0, std::memory_order_relaxed);
     g_lastDispatchedTargetX.store(0, std::memory_order_relaxed);
     g_lastDispatchedTargetY.store(0, std::memory_order_relaxed);
     g_lastHirelingPosX.store(0.0f, std::memory_order_relaxed);
@@ -1889,7 +1896,8 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
     // 6. Active Bodyguard Instinct ("Peeling" & Blind-Spot Defense)
     // Routes companion combat target acquisition via TryOverrideCombatTarget (0x48fe20)
     // and dispatches server locomotion toward interceptPos when stationary/out of range.
-    if (!inRetreat && !isTacticalActive && g_peelEnabled.load()) {
+    const auto stance = framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed));
+    if (!inRetreat && !isTacticalActive && g_peelEnabled.load() && framevr::companionai::StancePeels(stance)) {
         const float fx = g_cachedForwardX.load();
         const float fy = g_cachedForwardY.load();
 
@@ -1944,6 +1952,54 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
         }
     } else {
         g_activePeelTargetId.store(0, std::memory_order_relaxed);
+    }
+
+    // 7. Merc stance (VR Settings > Gameplay > Monsters > Mercenary), while no tactical command or retreat
+    // has the mercenary. Defensive and Passive walk it back to your side when it strays; their targets are
+    // vetoed in FilterNativeCombatTarget. Aggressive picks a quarry among the monsters around you, which
+    // TryOverrideCombatTarget hands the game.
+    static framevr::companionai::MercStance s_loggedStance = framevr::companionai::MercStance::Balanced;
+    if (stance != s_loggedStance) {
+        s_loggedStance = stance;
+        char line[96];
+        std::snprintf(line, sizeof line, "Frame companion AI: merc stance %s",
+            framevr::companionai::MercStanceName(stance));
+        framevr::logging::Write(line);
+    }
+    if (inRetreat || isTacticalActive) {
+        g_stanceSeekTargetId.store(0, std::memory_order_relaxed);
+        return;
+    }
+    if (stance == framevr::companionai::MercStance::Aggressive) {
+        melee::Hostile hostiles[16]{};
+        const int count = melee::HostilesAround(hostiles, 16, framevr::companionai::AggressiveSeekRadius,
+            plyrPos.x, plyrPos.y, hireling);
+        framevr::companionai::SeekCandidate candidates[16]{};
+        size_t n = 0;
+        for (int i = 0; i < count && n < 16; ++i)
+            candidates[n++] = { hostiles[i].id, { hostiles[i].x, hostiles[i].y }, hostiles[i].clear };
+        const uint32_t before = g_stanceSeekTargetId.load(std::memory_order_relaxed);
+        const uint32_t chosen = framevr::companionai::SelectAggressiveTarget(
+            std::span(candidates, n), compPos, plyrPos, before);
+        g_stanceSeekTargetId.store(chosen, std::memory_order_relaxed);
+        if (chosen && chosen != before) {
+            char line[120];
+            std::snprintf(line, sizeof line, "Frame companion AI: aggressive stance hunts monster %u", chosen);
+            framevr::logging::Write(line);
+        }
+        return;
+    }
+    g_stanceSeekTargetId.store(0, std::memory_order_relaxed);
+    static uint64_t s_lastStanceRegroupMs = 0;
+    if (g_activePeelTargetId.load(std::memory_order_relaxed) == 0 &&
+        framevr::companionai::StanceShouldRegroup(stance, compPos, plyrPos, animMode, nowMs, s_lastStanceRegroupMs)) {
+        const auto spot = framevr::companionai::CalculateFormationAnchor(
+            plyrPos, g_cachedForwardX.load(), g_cachedForwardY.load(), arch);
+        const int targetX = int(std::round(spot.x));
+        const int targetY = int(std::round(spot.y));
+        s_lastStanceRegroupMs = nowMs;
+        if (targetX > 0 && targetY > 0 && DispatchServerMoveToCoord(game, hireling, compPos, targetX, targetY))
+            g_stanceRegroupEvents.fetch_add(1, std::memory_order_relaxed);
     }
 }
 } // namespace
@@ -2049,12 +2105,15 @@ void Report() {
     const unsigned peels = g_peelEvents.exchange(0);
     const unsigned summonMoves = g_summonFormationMoves.exchange(0);
     const unsigned activeSummons = g_activeSummonCount.load(std::memory_order_relaxed);
+    const unsigned regroups = g_stanceRegroupEvents.exchange(0);
 
-    if (applied != reportedRange || unstuck > 0 || tactical > 0 || peels > 0 || summonMoves > 0) {
-        char line[220];
+    if (applied != reportedRange || unstuck > 0 || tactical > 0 || peels > 0 || summonMoves > 0 || regroups > 0) {
+        char line[260];
         std::snprintf(line, sizeof line,
-            "Frame companion AI: detect_range=%d sub-tiles unstuck_relocations=%u tactical_moves=%u bodyguard_peels=%u summon_army=%u summon_moves=%u",
-            applied, unstuck, tactical, peels, activeSummons, summonMoves);
+            "Frame companion AI: detect_range=%d sub-tiles unstuck_relocations=%u tactical_moves=%u bodyguard_peels=%u stance=%s stance_regroups=%u summon_army=%u summon_moves=%u",
+            applied, unstuck, tactical, peels,
+            framevr::companionai::MercStanceName(framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed))),
+            regroups, activeSummons, summonMoves);
         framevr::logging::Write(line);
         reportedRange = applied;
     }
@@ -2072,6 +2131,7 @@ void Shutdown() {
     g_formationController.Reset();
     g_retreatController.Reset();
     g_bodyguardController.Reset();
+    g_stanceSeekTargetId.store(0);
     {
         AcquireSRWLockExclusive(&g_tacticalLock);
         g_tacticalOrderController.ResetToIdle();
@@ -2121,6 +2181,19 @@ void ConfigureDistressSound(int soundId) {
 
 void ConfigurePeel(bool enabled) {
     g_peelEnabled.store(enabled);
+}
+
+void ConfigureStance(framevr::companionai::MercStance stance) {
+    const auto before = framevr::companionai::MercStance(g_stance.exchange(uint8_t(stance)));
+    if (before != stance) g_stanceSeekTargetId.store(0, std::memory_order_relaxed);
+}
+
+framevr::companionai::MercStance GetStance() {
+    return framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed));
+}
+
+unsigned StanceRegroupCount() {
+    return g_stanceRegroupEvents.load();
 }
 
 void ConfigureTacticalCommands(bool enabled) {
@@ -2360,7 +2433,20 @@ bool TryOverrideCombatTarget(uintptr_t game, uintptr_t unit, uintptr_t& outTarge
         }
     }
 
-    // 3. Active Bodyguard Peel Target (when no explicit tactical order is active)
+    // 3. Aggressive stance: the quarry the tick picked among the monsters around you
+    if (const uint32_t seekId = g_stanceSeekTargetId.load(std::memory_order_relaxed)) {
+        uintptr_t enemy = melee::ServerUnit(game, 1, seekId);
+        if (enemy) {
+            uint32_t enemyHeader[4]{};
+            if (Read(enemy, enemyHeader) && enemyHeader[0] == 1 && enemyHeader[2] == seekId &&
+                enemyHeader[3] != 0 && enemyHeader[3] != 12) {
+                outTarget = enemy;
+                return true;
+            }
+        }
+    }
+
+    // 4. Active Bodyguard Peel Target (when no explicit tactical order is active)
     if (g_peelEnabled.load(std::memory_order_relaxed)) {
         const uint32_t peelTargetId = g_activePeelTargetId.load(std::memory_order_relaxed);
         if (peelTargetId != 0) {
@@ -2380,7 +2466,7 @@ bool TryOverrideCombatTarget(uintptr_t game, uintptr_t unit, uintptr_t& outTarge
 
 uintptr_t FilterNativeCombatTarget(uintptr_t game, uintptr_t unit, uintptr_t candidateTarget) {
     (void)game;
-    if (!candidateTarget || !g_enabled.load(std::memory_order_relaxed) || !g_tacticalCommandsEnabled.load(std::memory_order_relaxed) || !unit) {
+    if (!candidateTarget || !g_enabled.load(std::memory_order_relaxed) || !unit) {
         return candidateTarget;
     }
 
@@ -2389,7 +2475,9 @@ uintptr_t FilterNativeCombatTarget(uintptr_t game, uintptr_t unit, uintptr_t can
 
     const uint32_t hirelingId = g_lastHirelingId.load(std::memory_order_relaxed);
     if (header[2] != hirelingId) {
-        if (!g_summonFormationsEnabled.load(std::memory_order_relaxed) ||
+        // Summons keep the gate they had before merc stances: their filter runs with tactical commands on.
+        if (!g_tacticalCommandsEnabled.load(std::memory_order_relaxed) ||
+            !g_summonFormationsEnabled.load(std::memory_order_relaxed) ||
             g_activeSummonCount.load(std::memory_order_relaxed) == 0) {
             return candidateTarget;
         }
@@ -2419,14 +2507,26 @@ uintptr_t FilterNativeCombatTarget(uintptr_t game, uintptr_t unit, uintptr_t can
 
     framevr::companionai::TacticalOrder order{};
     bool active = false;
-    {
+    if (g_tacticalCommandsEnabled.load(std::memory_order_relaxed)) {
         AcquireSRWLockShared(&g_tacticalLock);
         active = g_tacticalOrderController.IsActive();
         order = g_tacticalOrderController.GetOrder();
         ReleaseSRWLockShared(&g_tacticalLock);
     }
 
-    if (!active) return candidateTarget;
+    // No tactical command: the merc stance decides (Balanced and Aggressive take the game's pick).
+    if (!active) {
+        const auto stance = framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed));
+        if (stance != framevr::companionai::MercStance::Defensive && stance != framevr::companionai::MercStance::Passive)
+            return candidateTarget;
+        float cx = 0.0f, cy = 0.0f, tx = 0.0f, ty = 0.0f;
+        if (!ReadPosition(unit, cx, cy) || !ReadPosition(candidateTarget, tx, ty)) return candidateTarget;
+        const float px = g_lastPlayerPosX.load(std::memory_order_relaxed);
+        const float py = g_lastPlayerPosY.load(std::memory_order_relaxed);
+        const bool playerKnown = px != 0.0f || py != 0.0f;
+        return framevr::companionai::StanceAllowsTarget(stance, { cx, cy }, { px, py }, { tx, ty }, playerKnown)
+            ? candidateTarget : 0;
+    }
 
     if (order.type == framevr::companionai::TacticalOrderType::MoveAndHold ||
         order.type == framevr::companionai::TacticalOrderType::DefensiveHold) {

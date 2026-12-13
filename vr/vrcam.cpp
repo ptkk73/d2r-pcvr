@@ -1428,6 +1428,8 @@ void LoadSettings() {
         IniF(L"gameplay",L"companion_ai",1.0f)))!=0&&g_set.platform.load()==1);
     companionai::ConfigureDistressSound((int)IniF(L"gameplay",L"companion_distress_sound",1));
     companionai::ConfigurePeel(IniF(L"gameplay",L"companion_peel",1.0f)!=0.0f);
+    companionai::ConfigureStance(framevr::companionai::MercStanceFromSetting(framevr::settings::Normalize(framevr::settings::MercStance,
+        IniF(L"gameplay",L"companion_stance",0.0f))));
     companionai::ConfigureTacticalCommands(int(framevr::settings::Normalize(framevr::settings::CompanionTactical,
         IniF(L"gameplay",L"companion_tactical_commands",1.0f)))!=0&&g_set.platform.load()==1);
 #endif

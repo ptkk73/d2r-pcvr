@@ -1297,5 +1297,111 @@ inline bool RestoreHirelingBaselines(std::span<uint8_t> table, size_t rowCount, 
     return true;
 }
 
-} // namespace framevr::companionai
+// Merc stance ([gameplay] companion_stance, VR Settings > Gameplay > Monsters > Mercenary): how the
+// mercenary fights while no tactical command is active. A tactical command and the low-life retreat
+// always come first. Balanced is the mod's behavior from before stances, so it is the default.
+// Values are the ini's: 0 Balanced, 1 Defensive, 2 Aggressive, 3 Passive.
+enum class MercStance : uint8_t {
+    Balanced = 0,    // the game's own picks, with the bodyguard peel
+    Defensive = 1,   // fights only what is near you or on it; stays at your side
+    Aggressive = 2,  // sees further and hunts the monsters around you
+    Passive = 3,     // fights only what is next to it; stays at your side
+};
+inline constexpr int MercStanceCount = 4;
 
+inline MercStance MercStanceFromSetting(float value) noexcept {
+    if (!std::isfinite(value)) return MercStance::Balanced;
+    const long i = std::lround(value);
+    return (i < 0 || i >= MercStanceCount) ? MercStance::Balanced : MercStance(i);
+}
+
+inline constexpr const char* MercStanceName(MercStance s) noexcept {
+    switch (s) {
+        case MercStance::Balanced:   return "Balanced";
+        case MercStance::Defensive:  return "Defensive";
+        case MercStance::Aggressive: return "Aggressive";
+        case MercStance::Passive:    return "Passive";
+        default:                     return "Unknown";
+    }
+}
+
+// Distances in sub-tiles (~0.4 m each).
+inline constexpr float StanceSelfDefenseRadius = 3.5f;   // a monster this close to the mercenary may always be fought
+inline constexpr float DefensiveGuardRadius = 10.0f;     // ~4 m around you: Defensive fights only inside it
+inline constexpr float DefensiveRegroupDistance = 8.0f;  // ~3.2 m: Defensive walks back to your side beyond it
+inline constexpr float PassiveRegroupDistance = 6.0f;    // ~2.4 m: Passive keeps closer
+inline constexpr float AggressiveSeekRadius = 20.0f;     // ~8 m around you: Aggressive hunts inside it
+inline constexpr uint64_t StanceRegroupIntervalMs = 600; // at most one regroup walk this often
+
+// The game's detection range for hirelings under a stance: Aggressive spots monsters as far as the
+// engine allows, Defensive and Passive keep the game's own, Balanced keeps what it had (balancedRange).
+inline int StanceDetectRange(MercStance s, int balancedRange) noexcept {
+    switch (s) {
+        case MercStance::Aggressive: return MaxDetectRange;
+        case MercStance::Defensive:
+        case MercStance::Passive:    return DefaultDetectRange;
+        default:                     return balancedRange;
+    }
+}
+
+// May the mercenary take this monster as its target? playerKnown false: your position is not known yet.
+inline bool StanceAllowsTarget(MercStance s, Vec2 merc, Vec2 player, Vec2 target, bool playerKnown) noexcept {
+    if (std::hypot(target.x - merc.x, target.y - merc.y) <= StanceSelfDefenseRadius) return true;
+    switch (s) {
+        case MercStance::Defensive:
+            return !playerKnown || std::hypot(target.x - player.x, target.y - player.y) <= DefensiveGuardRadius;
+        case MercStance::Passive:
+            return false;
+        default:
+            return true;
+    }
+}
+
+// Does the bodyguard peel (step in front of monsters coming at you) run under this stance?
+inline constexpr bool StancePeels(MercStance s) noexcept {
+    return s == MercStance::Balanced || s == MercStance::Defensive;
+}
+
+// How far from you the mercenary may be before the stance walks it back; 0: no regroup walk.
+inline constexpr float StanceRegroupDistance(MercStance s) noexcept {
+    return s == MercStance::Defensive ? DefensiveRegroupDistance
+         : s == MercStance::Passive   ? PassiveRegroupDistance
+         : 0.0f;
+}
+
+// Walk the mercenary back to your side now? Not while it attacks or is struck (animMode 3).
+inline bool StanceShouldRegroup(MercStance s, Vec2 merc, Vec2 player, uint32_t animMode,
+                                uint64_t nowMs, uint64_t lastRegroupMs) noexcept {
+    const float limit = StanceRegroupDistance(s);
+    if (limit <= 0.0f || IsCombatMode(animMode) || animMode == 3) return false;
+    if (lastRegroupMs && nowMs - lastRegroupMs < StanceRegroupIntervalMs) return false;
+    return std::hypot(merc.x - player.x, merc.y - player.y) > limit;
+}
+
+struct SeekCandidate {
+    uint32_t unitId = 0;
+    Vec2 pos{};
+    bool clearLine = false;   // the mercenary can see it
+};
+
+// Aggressive's quarry: the current one while it is still within reach of you, else the nearest monster
+// to the mercenary that it can see, within AggressiveSeekRadius of you. 0: none.
+inline uint32_t SelectAggressiveTarget(std::span<const SeekCandidate> candidates, Vec2 merc, Vec2 player,
+                                       uint32_t current) noexcept {
+    uint32_t best = 0;
+    float bestDistance = 0.0f;
+    for (const auto& c : candidates) {
+        if (!c.unitId) continue;
+        if (std::hypot(c.pos.x - player.x, c.pos.y - player.y) > AggressiveSeekRadius) continue;
+        if (c.unitId == current) return current;
+        if (!c.clearLine) continue;
+        const float d = std::hypot(c.pos.x - merc.x, c.pos.y - merc.y);
+        if (!best || d < bestDistance) {
+            best = c.unitId;
+            bestDistance = d;
+        }
+    }
+    return best;
+}
+
+} // namespace framevr::companionai

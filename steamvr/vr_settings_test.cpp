@@ -614,6 +614,20 @@ int main(int argc,char** argv){
         tactical.Click(Step(CompanionTactical,-1));
         Check(tactical.Click({Kind::Apply}).changed==(ChangeMask{1}<<CompanionTactical),"companion tactical saves only its own setting");
     }
+    {Model stance;stance.Open(s);
+        const auto* row=content::RowOf(MercStance);
+        Check(s.values[MercStance]==0&&PageOf(MercStance)==View::Monsters&&row&&row->kind==content::RowKind::Choice&&row->optionCount==4,
+              "merc stance defaults to Balanced (0), a four-way choice on the Monsters page");
+        Check(std::wstring_view(Definitions[MercStance].section)==L"gameplay"&&std::wstring_view(Definitions[MercStance].key)==L"companion_stance",
+              "merc stance writes to [gameplay] companion_stance");
+        Check(Normalize(MercStance,NAN)==0&&Normalize(MercStance,1)==1&&Normalize(MercStance,3)==3&&
+              Normalize(MercStance,4)==0&&Normalize(MercStance,-1)==0&&Normalize(MercStance,1.5f)==0,
+              "merc stance reads 0 - 3, anything else Balanced");
+        Check(RowShown(MercStance,stance.Get(),{}),"merc stance shows with Smarter mercenary on");
+        {auto off=stance.Get();off[CompanionAi]=0;Check(!RowShown(MercStance,off,{}),"and is left out with it off");}
+        for(int v=1;v<=3;++v){stance.Click(Step(MercStance));Check(stance.Get()[MercStance]==v,"a step moves to the next stance");}
+        Check(stance.Click({Kind::Apply}).changed==(ChangeMask{1}<<MercStance),"merc stance saves only its own setting");
+    }
     {   // Dungeon torchlight (owner 2026-11-01): the game's own lights, beside Dungeon ceilings
         Check(s.values[CeilingTorches]==0&&PageOf(CeilingTorches)==View::Environment,"dungeon torchlight is off by default, on the Environment page");
         Check(std::wstring_view(Definitions[CeilingTorches].section)==L"ceiling"&&std::wstring_view(Definitions[CeilingTorches].key)==L"torches","dungeon torchlight writes [ceiling] torches");

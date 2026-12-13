@@ -352,6 +352,13 @@ inline constexpr Option VitalsLocationOptions[]={
     {3,"Off","Not shown on your hand."},
 };
 // map_top_down 0-3 (MapViewTopDown, MapViewFull): the corner minimap or the game's full map.
+// Merc stance (companionai::MercStance), [gameplay] companion_stance 0 - 3.
+inline constexpr Option MercStanceOptions[]={
+    {0,"Balanced","The game's own fighting, and it steps in front of monsters coming at you. The default."},
+    {1,"Defensive","Stays at your side and fights only monsters within about 4 m of you, or right next to it."},
+    {2,"Aggressive","Spots monsters from further away and hunts the nearest one within about 8 m of you."},
+    {3,"Passive","Stays at your side and fights only monsters right next to it."},
+};
 inline constexpr Option AllyHealthOptions[]={
     {0,"Off","Hide ally health bars."},{1,"Wrist","Names and live health beside the wrist map."},
     {2,"Overhead","Names and live health above located allies."},{3,"Both","Show wrist and overhead bars."},
@@ -566,6 +573,9 @@ inline constexpr Override Overrides[]={
     {.id="gameplay.companion_tactical_commands",.page=View::Monsters,.section="Mercenary",.kind=RowKind::Toggle,.label="Tactical commands",
      .help="Point at your mercenary, hold Grip and pull Trigger, aim and let go: hold ground, prioritize monsters, or regroup.",
      .beside=true,.besideLabel="Commands"},
+    {.id="gameplay.companion_stance",.page=View::Monsters,.section="Mercenary",.kind=RowKind::Choice,.label="Merc stance",
+     .help="How your mercenary fights when you give it no command: Balanced, Defensive, Aggressive or Passive.",
+     FRAMEVR_OPTIONS(MercStanceOptions)},
     // Mercenary potion assistance, independent of class and outline settings (#424, RobinHeggelund).
     {.id="gameplay.merc_potion_assist",.page=View::Monsters,.section="Mercenary",.kind=RowKind::Toggle,.label="Merc potion throw autoaim",
      .help="On: thrown potions feed your living mercenary wherever they land. Off: land within 4 m of its feet; misses keep the potion. Slow releases return it."},
