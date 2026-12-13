@@ -16,11 +16,11 @@ template<class Names> inline bool Shown(const Names& open) {
 }
 constexpr int Width=240,Height=144;
 constexpr int LabelHeight=26;
-// The tab buttons, then the Runewords button:
+// The tab buttons, then the Collection button:
 // the same plaques, one per action.
-inline constexpr const wchar_t* Labels[]={L"< Previous tab",L"Next tab >",L"Runewords"};
+inline constexpr const wchar_t* Labels[]={L"< Previous tab",L"Next tab >",L"Collection"};
 inline constexpr int ButtonCount=3;
-// Shown: the two tab plaques. Runewords is placed separately. The stash
+// Shown: the two tab plaques. Collection is placed separately. The stash
 // bar's own sixth tab opens the Collection (owner 2026-11-20: bring the plaques back).
 inline constexpr int TabButtonCount=2;
 // Inset into the native recesses flanking the stash gold field. Estimated

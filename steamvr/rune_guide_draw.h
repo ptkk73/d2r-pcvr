@@ -303,6 +303,17 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
     std::vector<bool> cube(book.size());
     for(int i=0;i<int(book.size());++i){
         const auto& word=book[i];
+        if(stock.rune&&std::find(word.sockets.begin(),word.sockets.end(),stock.rune)==word.sockets.end())continue;
+        if(!stock.types.empty()){
+            const int n=int(word.sockets.size());
+            if(!collection::RunewordFits(word.accepted,stock.types))continue;
+            if(stock.sockets&&n!=stock.sockets)continue;
+            if(stock.quality){
+                const auto& caps=stock.limits;
+                if(n>(stock.maximum?stock.maximum:std::max({caps[0],caps[2],caps[4]})))continue;
+                if(stock.quality!=2&&(stock.maximum?n!=stock.maximum:n!=caps[0]&&n!=caps[2]&&n!=caps[4]))continue;
+            }
+        }
         if(state.pinned&&!stock.pinned.ids.count(word.id))continue;
         if(state.levelOnly&&word.level>state.level)continue;
         if(state.sockets&&int(word.sockets.size())!=state.sockets)continue;
@@ -492,7 +503,7 @@ inline void PaintPotential(settings::draw::Painter& p,const Recipes& words,const
     const std::string quality=stock.quality==3?"Superior":cube?"Normal":"Low quality";
     p.Fill({0,0,1280,1024},Color::Gold);
     p.Stone({4,4,1272,1016},Color::StashStone,.28f);
-    p.TextFit(category+"  /  Socket potential",TextStyle::Title,{32,12,840,58},Color::Gold);
+    p.TextFit(category+(stock.interactive?"  /  Hover title for recipes":"  /  Socket potential"),TextStyle::Title,{32,12,840,58},Color::Gold);
     p.TextFit(quality+(stock.itemLevel?"   /   ilvl "+std::to_string(stock.itemLevel):""),
               TextStyle::Value,{876,12,370,58},Color::Text,Align::Trailing);
     const auto larzuk=stock.maximum?std::to_string(maximum)+(maximum==1?" socket":" sockets"):
@@ -637,7 +648,7 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
         collection::RuneNames(std::string("r")+(stock.rune<10?"0":"")+std::to_string(stock.rune));
     p.Fill({0,0,1280,1024},Color::Gold);
     p.Stone({4,4,1272,1016},Color::StashStone,.28f);
-    p.TextFit(title+"  /  Runewords",TextStyle::Title,{32,16,810,60},Color::Gold);
+    p.TextFit(title+(stock.interactive?"  /  Hover title for details":"  /  Runewords"),TextStyle::Title,{32,16,810,60},Color::Gold);
     const auto total=std::to_string(rows.size());
     p.TextFit(stock.known?std::to_string(complete)+" of "+total+" complete":total+" recipes",
               TextStyle::Strong,{840,16,406,60},Color::Text,Align::Trailing);
