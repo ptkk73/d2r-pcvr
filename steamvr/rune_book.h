@@ -7,8 +7,14 @@ namespace framevr::runeguide {
 struct Page {
     std::string name,bases,order;
     unsigned level;
+    std::vector<int> sockets;
     std::vector<std::string> stats,bonuses;
 };
 using Book=std::vector<Page>;
-inline constexpr int PerPage=18, List=-1, Controls=-2, Turn=-3;
+inline constexpr int PerPage=14;
+struct Browser {
+    bool open=false,only=false;
+    int page=0,entry=-1,hover=0;
+    bool operator==(const Browser&)const=default;
+};
 }

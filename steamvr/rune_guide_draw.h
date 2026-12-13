@@ -59,7 +59,7 @@ inline Book BuildBook(const collection::Library& library) {
     for(uint32_t i=0;i<library.Size(category);++i){
         const auto* e=library.At(category,i);
         if(!e||e->extra.empty())continue;
-        Page page{e->name,collection::TypeNames(e->base),collection::RuneNames(e->extra),e->level,{},{}};
+        Page page{e->name,collection::TypeNames(e->base),collection::RuneNames(e->extra),e->level,{},{},{}};
         std::istringstream mods(e->stats),codes(e->extra);
         std::string line;
         while(std::getline(mods,line,'|')){
@@ -77,6 +77,7 @@ inline Book BuildBook(const collection::Library& library) {
         if(page.stats.empty())page.stats.push_back("Word modifiers unavailable in this catalog");
         while(codes>>line){
             const int n=lootbeams::RuneNumber(collection::Library::CodeOf(line));
+            if(n)page.sockets.push_back(n);
             if(n)page.bonuses.push_back(collection::RuneNames(line)+"   /   "+SocketBonus(n,e->type));
         }
         book.push_back(std::move(page));
@@ -120,6 +121,122 @@ inline Recipes Catalog(const collection::Library& library) {
     for(auto& word:words)word.bases=collection::TypeNames(word.bases);
     return words;
 }
+inline void Order(settings::draw::Painter& p,std::string_view names,const std::vector<int>& sockets,
+                  const Snapshot& stock,settings::draw::RectF box){
+    using namespace settings::draw;
+    auto remaining=stock.counts;
+    std::string_view order=names;
+    std::array<Span,6> spans{};
+    int count=0;
+    for(int n:sockets){
+        if(count==6)break;
+        const auto space=order.find(' ');
+        const auto length=space==order.npos?order.size():space+1;
+        spans[count++]={order.substr(0,length),!stock.known?Color::Text:
+                        remaining[n]-- > 0?Color::Ok:Color::Danger};
+        order.remove_prefix(length);
+    }
+    p.Spans(spans.data(),count,TextStyle::Value,box,Align::Leading,false);
+}
+
+inline bool Ready(const Page& word,const Snapshot& stock){
+    if(!stock.known||word.sockets.empty())return false;
+    auto left=stock.counts;
+    for(int n:word.sockets)if(--left[n]<0)return false;
+    return true;
+}
+
+// The same layout drives laser hit testing and the background painter.
+inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
+                   settings::draw::Painter* painter=nullptr,float x=-1,float y=-1,bool click=false){
+    using namespace settings::draw;
+    std::vector<int> rows;
+    for(int i=0;i<int(book.size());++i)
+        if(!state.only||Ready(book[i],stock))rows.push_back(i);
+    const int pages=std::max(1,(int(rows.size())+PerPage-1)/PerPage);
+    state.page=std::clamp(state.page,0,pages-1);
+    auto selected=std::find(rows.begin(),rows.end(),state.entry);
+    if(selected==rows.end())state.entry=-1;
+    const int pos=int(selected-rows.begin());
+    const bool detail=state.entry>=0;
+    if(detail)state.page=pos/PerPage;
+    if(!painter)state.hover=0;
+    auto button=[&](int id,RectF r,const std::string& label,bool enabled=true){
+        if(!painter&&enabled&&x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h)state.hover=id;
+        if(painter){
+            const bool lit=state.hover==id;
+            painter->Fill(r,lit?Color::Gold:Color::StashNiche);
+            painter->TextFit(label,TextStyle::Strong,{r.x+8,r.y,r.w-16,r.h},
+                !enabled?Color::Quiet:lit?Color::StashNiche:Color::Gold,Align::Center);
+        }
+        return !painter&&click&&state.hover==id;
+    };
+    if(painter){
+        painter->Fill({0,0,1280,1024},Color::Gold);
+        painter->Stone({4,4,1272,1016},Color::StashStone,.28f);
+        painter->TextFit(detail?book[state.entry].name:"Runewords",TextStyle::Title,{32,16,545,76},Color::Gold);
+        painter->TextFit(!stock.known?"Inventory and stash counts unavailable":
+            "Inventory + stash   /   Rune check only   /   Matching base required",
+            TextStyle::Value,{32,94,1216,46},stock.known?Color::Text:Color::Warn);
+    }
+    if(button(1,{1010,18,240,74},detail?"Back to list":"Close")){
+        if(detail)state.entry=-1;else state.open=false;
+        return;
+    }
+    if(button(2,{590,18,400,74},"    Craftable only",stock.known||state.only)){
+        state.only=!state.only;state.page=0;state.entry=-1;return;
+    }
+    if(painter){
+        painter->Fill({612,36,38,38},Color::Text);
+        painter->Fill({616,40,30,30},Color::StashNiche);
+        if(state.only)painter->Fill({621,45,20,20},Color::Ok);
+    }
+    const int current=detail?pos:state.page,total=detail?int(rows.size()):pages;
+    const int direction=button(3,{30,924,350,76},"Previous",current>0)?-1:
+                        button(4,{900,924,350,76},"Next",current+1<total)?1:0;
+    if(direction){
+        if(detail){state.entry=rows[pos+direction];state.page=(pos+direction)/PerPage;}
+        else state.page+=direction;
+        return;
+    }
+    if(painter)painter->TextFit(std::to_string(current+1)+" / "+std::to_string(total),
+        TextStyle::Strong,{390,924,500,76},Color::Text,Align::Center);
+    if(detail){
+        if(!painter)return;
+        const auto& word=book[state.entry];
+        painter->TextFit("Level "+std::to_string(word.level)+"   /   "+std::to_string(word.sockets.size())+
+            " sockets   /   "+word.bases,TextStyle::Strong,{36,144,1208,50},Color::Gold);
+        Order(*painter,word.order,word.sockets,stock,{36,194,1208,52});
+        float at=250,step=std::min(48.f,560.f/std::max(1,int(word.stats.size()+word.bonuses.size())));
+        auto section=[&](const char* title,const std::vector<std::string>& lines,Color color){
+            painter->TextFit(title,TextStyle::Strong,{36,at,1208,48},Color::Gold);
+            at+=48;
+            for(const auto& line:lines){
+                painter->TextFit(line,TextStyle::Value,{46,at,1188,step},color);
+                at+=step;
+            }
+        };
+        section("Runeword bonuses",word.stats,Color::Magic);
+        section("Additional socket bonuses",word.bonuses,Color::Text);
+        return;
+    }
+    if(rows.empty()&&painter)painter->TextFit(book.empty()?"Runeword catalog unavailable":
+        stock.known?"No complete rune sets found":"Waiting for rune counts",
+        TextStyle::Label,{32,410,1216,80},Color::Text,Align::Center);
+    for(int j=0;j<PerPage&&state.page*PerPage+j<int(rows.size());++j){
+        const int i=rows[state.page*PerPage+j];
+        const auto& word=book[i];
+        const float u=26+(j%2)*620,v=150+(j/2)*110;
+        if(button(5+j,{u,v,608,102},"")){state.entry=i;return;}
+        if(painter){
+            painter->Fill({u+4,v+4,600,94},Color::StashNiche);
+            painter->TextFit(word.name,TextStyle::Strong,{u+16,v+4,315,46},Color::Gold);
+            painter->TextFit(word.bases,TextStyle::Small,{u+336,v+4,254,46},Color::Quiet,Align::Trailing);
+            Order(*painter,word.order,word.sockets,stock,{u+16,v+50,580,46});
+        }
+    }
+}
+
 inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock) {
     using namespace settings::draw;
     struct Row {const Recipe* word;bool ready;};
@@ -163,19 +280,7 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
         const float top=(step-4)*.5f;
         p.TextFit(word.name,TextStyle::Strong,{x+18,y,width*.54f,top},color);
         p.TextFit(word.bases,TextStyle::Small,{x+width*.57f,y,width*.40f,top},Color::Quiet,Align::Trailing);
-        auto remaining=stock.counts;
-        std::string_view order=word.order;
-        std::array<Span,6> spans{};
-        int count=0;
-        for(int n:word.sockets){
-            if(count==6)break;
-            const auto space=order.find(' ');
-            const auto length=space==order.npos?order.size():space+1;
-            spans[count++]={order.substr(0,length),!stock.known?Color::Text:
-                            remaining[n]-- > 0?Color::Ok:Color::Danger};
-            order.remove_prefix(length);
-        }
-        p.Spans(spans.data(),count,TextStyle::Value,{x+18,y+top,width-36,top},Align::Leading,false);
+        Order(p,word.order,word.sockets,stock,{x+18,y+top,width-36,top});
     }
     p.Line(24,954,1256,954,Color::Gold,2);
     if(stock.known) {

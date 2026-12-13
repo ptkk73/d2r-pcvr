@@ -1,5 +1,4 @@
 #pragma once
-#include "rune_book.h"
 #include <array>
 #include "voice_settings.h"
 #include "far_objects.h"
@@ -656,7 +655,7 @@ inline float LockStep(float value,int delta,const Context& c){
 //                first when fresh); the group of the page shown: nothing
 enum class Kind { None, Change, Apply, Close, Recenter, Calibrate, TestHaptics, NotesPage,
                   Open, Set, Undo, Default, Preset, ResetPage, UndoReset, ConfirmClose, KeepEditing, ApplyClose, Card,
-                  Popover, PopoverClose, OpenGroup, VoiceEdit, VoiceSave, Runewords };
+                  Popover, PopoverClose, OpenGroup, VoiceEdit, VoiceSave };
 // What's new pages its release lines (2026-10-23: a long list since the last
 // release): NotesPerPage a page, at most NotesMaxLines (release_notes.py
 // MAX_LINES). Previous / Next and the page number sit under the lines, shown
@@ -670,9 +669,6 @@ class Model {
 public:
     voice::Editor voice;
     bool open=false,ready=false,offlineDifficultyAvailable=false;
-    std::shared_ptr<const runeguide::Book> runeBook;
-    bool runeGuide=false;
-    int runePage=0,runeEntry=-1;
     int notesPage=0,notesPages=1;   // What's new's page, of SetNotesPages
     int morePage=0;                 // the More view's page (8 rows a page; layout::Press turns it)
     Context context;   // the character: SetContext each frame while open
@@ -719,12 +715,11 @@ public:
     // to the Guide, page 1, and every group to its first page. A kept view with
     // nothing to show any more (More once it has no rows) falls back: layout::SettleView.
     void Open(const Snapshot& s){
-        runeGuide=false;
         lootProfile=s.lootProfile;open=true;base=draft=s.values;ready=s.ready;offlineDifficultyAvailable=s.offlineDifficultyAvailable;result=s.result;serial=std::max(serial,s.sequence);pending=s.result==Result::Saving?s.sequence:0;
         confirmClose=false;confirmAt=0;undoResetUntil=undoResetAt=0;beforeReset={};resetKeys=0;focusKey=-1;pickedPreset=-1;closeWhenSaved=false;popoverKey=-1;popoverAt=0;
         ++revision;
     }
-    void StartOver(){runeGuide=false;view=View::Guide;lastPage=View::Combat;groupPage={};notesPage=0;morePage=0;++revision;}
+    void StartOver(){view=View::Guide;lastPage=View::Combat;groupPage={};notesPage=0;morePage=0;++revision;}
     void Close(){open=false;confirmClose=false;undoResetUntil=0;closeWhenSaved=false;popoverKey=-1;++revision;}
     void Observe(const Snapshot& s){
         if(!open)return;

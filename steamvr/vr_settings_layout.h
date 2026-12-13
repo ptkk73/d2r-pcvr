@@ -722,15 +722,9 @@ struct Builder {
         const bool icons=in.monoAudio||more>0;
         const Rect warning=more>0?MonoWarningMore:MonoWarning;
         const int limit=(in.monoAudio?warning.x:more>0?MoreLink.x:GuideLink.x)-16-330;
-        const bool onGuide=m.view==View::Guide;
-        if(onGuide&&!m.runeGuide)
-            Add(Role::Chip,{in.monoAudio?330:616,BandY,254,BandH},{Kind::Runewords,runeguide::List},NoHelp,Enabled,"Runewords");
-        if(!onGuide||m.runeGuide||!in.monoAudio){
-            const auto label=onGuide&&m.runeGuide?"Runewords":p.name;
-            const float want=56+12+W(label,draw::TextStyle::Title)*(in.monoAudio?38.f/44.f:1.f);
-            auto& title=Add(Role::PageTitle,{330,BandY,std::min(limit,int(std::ceil(want))),BandInkH},{},NoHelp,0,label);
-            title.icon=p.icon;
-        }
+        const float want=56+12+W(p.name,draw::TextStyle::Title)*(in.monoAudio?38.f/44.f:1.f);
+        auto& title=Add(Role::PageTitle,{330,BandY,std::min(limit,int(std::ceil(want))),BandInkH},{},NoHelp,0,p.name);
+        title.icon=p.icon;
         if(in.monoAudio){
             auto& w=Add(Role::Warning,warning,{},HelpMonoAudio,Warn,MonoAudioWarning);w.icon=draw::Icon::Warning;
         }
@@ -1708,54 +1702,6 @@ struct Builder {
         if(hint.empty())hint=std::string("Now: ")+ValueOf(r,v,c);
         Add(Role::PopoverHint,{card.x+PopPad,card.y+card.h-PopPad-hintH,card.w-2*PopPad,hintH},{},k,0,hint);
     }
-    void Runewords(){
-        const int size=m.runeBook?int(m.runeBook->size()):0;
-        auto button=[&](int x,int y,int w,std::string text,int index,int delta=0,bool active=true){
-            Add(Role::Chip,{x,y,w,64},{Kind::Runewords,index,delta},NoHelp,active?Enabled:0,text);
-        };
-        if(m.runeEntry<0||m.runeEntry>=size){
-            button(328,96,260,"Controls",runeguide::Controls);
-            if(!size){
-                Add(Role::NotesText,{328,190,920,52},{},NoHelp,0,"Runeword catalog unavailable");
-                return;
-            }
-            const int pages=(size+runeguide::PerPage-1)/runeguide::PerPage;
-            Add(Role::NotesText,{610,96,630,64},{},NoHelp,0,Printf("Select a runeword   /   %d of %d",m.runePage+1,pages)).option=0;
-            for(int j=0;j<runeguide::PerPage;++j){
-                const int i=m.runePage*runeguide::PerPage+j;
-                if(i>=size)break;
-                const auto& page=(*m.runeBook)[i];
-                std::string label=page.name;
-                if((i>0&&(*m.runeBook)[i-1].name==page.name)||(i+1<size&&(*m.runeBook)[i+1].name==page.name))
-                    label+=" / "+page.bases;
-                button(328+(j%2)*466,174+(j/2)*70,454,label,i);
-            }
-            button(328,816,454,"Previous page",runeguide::Turn,-1,m.runePage>0);
-            button(794,816,454,"Next page",runeguide::Turn,1,m.runePage+1<pages);
-            return;
-        }
-        const int i=m.runeEntry;
-        const auto& page=(*m.runeBook)[i];
-        button(328,96,304,"All runewords",runeguide::List);
-        button(646,96,294,"Previous",i-1,0,i>0);
-        button(954,96,294,"Next",i+1,0,i+1<size);
-        Add(Role::Section,{328,168,920,52},{},NoHelp,0,page.name);
-        Add(Role::Readout,{328,220,920,40},{},NoHelp,Warn,
-            Printf("Level %u   /   %d sockets   /   ",page.level,int(page.bonuses.size()))+page.bases).option=1;
-        Add(Role::NotesText,{328,260,920,44},{},NoHelp,0,page.order).option=1;
-        int y=310;
-        const int pitch=std::min(42,488/std::max(1,int(page.stats.size()+page.bonuses.size())));
-        auto section=[&](const char* title,const std::vector<std::string>& lines,int flags){
-            Add(Role::Readout,{328,y,920,40},{},NoHelp,Warn,title).option=1;
-            y+=40;
-            for(const auto& line:lines){
-                Add(Role::NotesText,{328,y,920,pitch},{},NoHelp,flags,line).option=1;
-                y+=pitch;
-            }
-        };
-        section("Runeword bonuses",page.stats,Selected);
-        section("Additional socket bonuses",page.bonuses,0);
-    }
     void Voice(){
         const auto& v=m.voice;
         auto button=[&](Rect r,Hit h,const std::string& text,bool enabled=true){Add(Role::Chip,r,h,NoHelp,enabled?Enabled:0,text);};
@@ -1802,7 +1748,6 @@ struct Builder {
         out.view=m.view;
         if(in.calibration.active){Calibration();return;}
         Rail();Band();
-        if(m.view==View::Guide&&m.runeGuide){Runewords();Footer();Flags();return;}
         if(m.view==View::Voice){Voice();Footer();Flags();return;}
         int y=ViewTop;
         switch(m.view){
@@ -1915,25 +1860,9 @@ inline Request Press(Model& model,const Hit& hit,uint64_t nowMs,const Tables& t=
         }
     }
     switch(hit.kind){
-        case Kind::Runewords:{
-            if(model.view!=View::Guide)return {};
-            const int size=model.runeBook?int(model.runeBook->size()):0;
-            if(hit.index>=size)return {};
-            model.runeGuide=hit.index!=runeguide::Controls;
-            model.runeEntry=hit.index>=0?hit.index:-1;
-            if(hit.index>=0)model.runePage=hit.index/runeguide::PerPage;
-            if(hit.index==runeguide::Turn)
-                model.runePage=std::clamp(model.runePage+hit.delta,0,std::max(0,size-1)/runeguide::PerPage);
-            ++model.revision;
-            return {};
-        }
         case Kind::Open:{
             if(hit.index<0||hit.index>=int(View::Count))return {};
             View v=View(hit.index);
-            if(model.runeGuide){
-                model.runeGuide=false;
-                if(v==View::Guide){++model.revision;return {};}
-            }
             if(v==View::Presets&&!content::PresetsReady)return {};   // grayed out until content::PresetsReady
             if(v==model.view&&(v==View::Guide||v==View::WhatsNew))v=model.lastPage;   // the header link again: back to the page
             if(content::PageOf(v).settings)model.lastPage=v;

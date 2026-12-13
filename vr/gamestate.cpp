@@ -776,7 +776,8 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         session=player;classes={};stock={};next=0;guide::Publish({});
     }
     const auto id=guide::Hover(now,!g_menu.load());
-    if(!id||player==InvalidPlayerHandle||!g_inventory||!g_tables||!g_tables->findRowByCode||!g_inventory->forEachInventoryItem)return;
+    const bool browsing=guide::browsing.load();
+    if((!id&&!browsing)||player==InvalidPlayerHandle||!g_inventory||!g_tables||!g_tables->findRowByCode||!g_inventory->forEachInventoryItem)return;
     if(!classes[1]) {
         for(int i=1;i<=33;++i) {
             DataTables::RowView row{};row.structSize=DataTables::RowViewSize;
@@ -786,7 +787,7 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         }
     }
     const auto found=std::find(classes.begin()+1,classes.end(),id);
-    if(found==classes.end())return;
+    if(found==classes.end()&&!browsing)return;
     if(now>=next) {
         next=now+500;
         stock={};stock.session=player;
@@ -799,7 +800,7 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
                 stock.known=false;
         }
     }
-    stock.itemClass=id;stock.rune=int(found-classes.begin());
+    stock.itemClass=id;stock.rune=!id||found==classes.end()?0:int(found-classes.begin());
     guide::Publish(stock);
 }
 #endif
@@ -1258,6 +1259,11 @@ SharedEvents::UiMessageAction __cdecl OnUiMessage(const PluginContext* ctx, cons
             [](const auto& name){return framevr::panels::OpaqueBackground(name);}));
         g_leatherMenu.store(framevr::leather::OnSheet(g_panels));
         g_statsButton.store(framevr::statsbutton::Shown(g_panels));
+#ifdef D2RVR_NATIVE_OPENXR
+        framevr::runeguide::inventoryOpen.store(g_leatherMenu.load()&&
+            std::any_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("PlayerInventory");})&&
+            std::none_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("HoradricCube")||n.starts_with("AdvancedStats");}));
+#endif
         if(std::any_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("QuestLog");}))g_tabAlerts.VisitQuest();
         g_stashButtons.store(framevr::stashbuttons::Shown(g_panels));
         if (!g_stashButtons.load() && framevr::collection::TabWanted()) {   // CloseAll / UnloadAll too (review of #608, point 2)

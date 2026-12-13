@@ -6,6 +6,7 @@
 
 namespace framevr::runeguide {
 // The tooltip hook publishes values only. Inventory access stays on the UI thread.
+inline std::atomic<bool> browsing{false},inventoryOpen{false};
 inline std::atomic<uint32_t> hoveredClass{0};
 inline std::atomic<uint64_t> hoveredAt{0};
 inline std::atomic<uint32_t> groundClass{0};
@@ -31,6 +32,13 @@ inline Snapshot shown;
 inline void Publish(const Snapshot& value) {
     std::lock_guard lock(guard);
     shown=value;
+}
+inline Snapshot Stock(uint64_t session) {
+    std::lock_guard lock(guard);
+    if(!session||shown.session!=session)return {};
+    auto stock=shown;
+    stock.itemClass=0;stock.rune=0;
+    return stock;
 }
 inline Snapshot Current(uint64_t session,uint64_t now,bool ground) {
     const auto id=Hover(now,ground);
