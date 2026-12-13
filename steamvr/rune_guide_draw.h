@@ -503,7 +503,7 @@ inline void PaintPotential(settings::draw::Painter& p,const Recipes& words,const
     const std::string quality=stock.quality==3?"Superior":cube?"Normal":"Low quality";
     p.Fill({0,0,1280,1024},Color::Gold);
     p.Stone({4,4,1272,1016},Color::StashStone,.28f);
-    p.TextFit(category+(stock.interactive?"  /  Title: all runewords":"  /  Socket potential"),TextStyle::Title,{32,12,840,58},Color::Gold);
+    p.TextFit(category+(stock.interactive?"  /  L3 closes":"  /  Socket potential"),TextStyle::Title,{32,12,840,58},Color::Gold);
     p.TextFit(quality+(stock.itemLevel?"   /   ilvl "+std::to_string(stock.itemLevel):""),
               TextStyle::Value,{876,12,370,58},Color::Text,Align::Trailing);
     const auto larzuk=stock.maximum?std::to_string(maximum)+(maximum==1?" socket":" sockets"):
@@ -639,7 +639,7 @@ inline void PaintHint(settings::draw::Painter& p,const Snapshot& stock){
     p.TextRgb(name,TextStyle::Title,170,{60,90,1160,260},Rgb(Color::Gold),Align::Center);
     p.Line(140,380,1140,380,Color::Gold,4);
     p.TextRgb(what,TextStyle::Label,96,{60,420,1160,200},Rgb(Color::Text),Align::Center);
-    p.TextRgb(stock.ground?"Pick it up to open the guide":"Pull trigger here to open",
+    p.TextRgb(stock.ground?"Pick it up to open the guide":"Click left stick (L3) to open",
               TextStyle::Strong,104,{60,690,1160,220},Rgb(stock.ground?Color::Quiet:Color::Warn),Align::Center);
 }
 
@@ -668,7 +668,7 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
         collection::RuneNames(std::string("r")+(stock.rune<10?"0":"")+std::to_string(stock.rune));
     p.Fill({0,0,1280,1024},Color::Gold);
     p.Stone({4,4,1272,1016},Color::StashStone,.28f);
-    p.TextFit(title+(stock.interactive?"  /  Title: all runewords":"  /  Runewords"),TextStyle::Title,{32,16,810,60},Color::Gold);
+    p.TextFit(title+(stock.interactive?"  /  L3 closes":"  /  Runewords"),TextStyle::Title,{32,16,810,60},Color::Gold);
     const auto total=std::to_string(rows.size());
     p.TextFit(stock.known?std::to_string(complete)+" of "+total+" complete":total+" recipes",
               TextStyle::Strong,{840,16,406,60},Color::Text,Align::Trailing);

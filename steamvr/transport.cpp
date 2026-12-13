@@ -1567,7 +1567,8 @@ std::shared_ptr<const runeguide::Book> runeBook;
 runeguide::Snapshot runeSource;
 respecbutton::Spot runeSpot;
 uint64_t runeUntil=0;
-bool runeOpen=false;   // the guide was asked for on an item's tag: it stays until put away
+bool runeOpen=false;   // the guide was asked for with the left stick click: it stays until put away
+bool runeStickWas=false,runeStickOwned=false;   // that click, kept from the game while it is held
 // The floating map's grab hint (grab_hint.h): its glows painted into the static image this session; its sign too.
 bool grabHintReady=false,grabHintSigns=false;
 // An item let go outside the tabbed menu drops (menu_drop.h): the pad's X, the controller
@@ -3659,12 +3660,25 @@ void MenuPointer(const menus::Pad& controls) {
         }
     }
     // The rune guide opens only on request (owner 2026-12-13). A hovered rune, base or
-    // runeword shows a small tag below it; a trigger pull on the tag opens the guide at
-    // one fixed place, where it stays while the laser goes elsewhere. A pull on its title
-    // opens the full runeword browser (its Close comes back here); a pull anywhere else
-    // on it puts it away. The pull never reaches the game, so nothing is picked up.
+    // runeword shows a small tag below it naming the button: the left stick click (the
+    // game's LS, unused on an inventory item). The trigger stays the game's pick-up: the tag
+    // takes no laser. The guide opens at one fixed place and stays while the laser goes
+    // elsewhere; the same click puts it away. A trigger pull on its title opens the full
+    // runeword browser (its Close comes back here).
     const auto runeNow=GetTickCount64();
-    const bool runeShown=runeBrowser.open||((runeOpen||runeNow<runeUntil)&&runeReady);
+    {
+        const bool stickDown=(controls.buttons&menus::LeftStick)!=0;
+        const bool tagUp=!runeOpen&&!runeBrowser.open&&runeNow<runeUntil&&runeReady&&!runeSource.ground&&
+            runeSource.Preview()&&runeSource.session==gamestate::LocalPlayer()&&spatialReady&&!gamestate::CursorItemHeld();
+        if(stickDown&&!runeStickWas&&(tagUp||runeOpen||runeBrowser.open)){
+            runeStickOwned=true;
+            if(runeOpen||runeBrowser.open){runeOpen=false;runeBrowser.open=false;runeUntil=0;Say("Frame runewords: guide put away (left stick click)");}
+            else{runeOpen=true;Say("Frame runewords: guide opened (left stick click)");}
+        }
+        if(!stickDown)runeStickOwned=false;
+        runeStickWas=stickDown;
+    }
+    const bool runeShown=runeBrowser.open||(runeOpen&&runeReady);
     const bool insideRune=!gamestate::PauseOpen()&&spatialReady&&pointerHit&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
         !journalMode&&!chatShown&&!collection::TabWanted()&&!gamestate::CursorItemHeld()&&
         runeShown&&runeSource.session==gamestate::LocalPlayer()&&
@@ -3676,17 +3690,10 @@ void MenuPointer(const menus::Pad& controls) {
         runeBrowser.level=interactionInput.snapshot.experience.level;
         const float x=1280.f*(.5f+((hit.u-.5f)*surface.width-runeSpot.x)/runeSpot.width);
         runeguide::Browse(*runeBook,runeBrowser,runeSource,nullptr,x,runeY,runeTap);
-    }else if(runeOpen){
-        if(runeTap){
-            if(runeY<92.f){
-                if(!runeBook||runeBook->empty())
-                    runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
-                runeBrowser={};runeBrowser.open=true;
-            }else runeOpen=false;
-        }
-    }else if(insideRune){
-        runeUntil=runeNow+1200;   // the tag stays while the laser rests on it
-        if(runeTap)runeOpen=true;
+    }else if(runeOpen&&runeTap&&runeY<92.f){
+        if(!runeBook||runeBook->empty())
+            runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
+        runeBrowser={};runeBrowser.open=true;
     }
     const bool surfaceHit=pointerHit;
     if(runeOwns)pointerHit=false; // keep underlying stash controls from receiving guide clicks
@@ -4017,6 +4024,7 @@ void MenuPointer(const menus::Pad& controls) {
     // flipped the laser to controller navigation (owner's rev1 log: "native controller
     // navigation" / "laser navigation" every second while walking and turning), hiding it.
     menus::Pad navigation=controls;
+    if(runeStickOwned)navigation.buttons&=uint16_t(~menus::LeftStick);   // the rune guide's click (above)
     if(leatherMode&&leatherShown.load())navigation.lx=navigation.ly=navigation.rx=navigation.ry=0;
     if(onButton||onNativeSlots||statsPress.Held()||respecPress.Held()||mercStancePress.Held()||stashInput.Held()||keyboardPress.Held()||dropOwns)navigation.rt=0;   // a button's or the drop's trigger is never the game's RT
     // At the stash a stick pushed left or right turns the tab (below), so it does not take the
@@ -11763,7 +11771,7 @@ void EndPair() {
                 if(current.target!=runeSource.target||!runeUntil){
                     // Below the item, clear of the game's own tooltip above it.
                     const auto size=UiSurfaceSize();
-                    const float w=.08f*size.width,h=w*.8f;
+                    const float w=.07f*size.width,h=w*.8f;
                     const float x=std::clamp((uiCursorU-.5f)*size.width,-.5f*size.width+.5f*w,.5f*size.width-.5f*w);
                     const float y=std::clamp((.5f-uiCursorV)*size.height-.5f*h-.02f*size.width,
                                              -.5f*size.height+.5f*h,.5f*size.height-.5f*h);
