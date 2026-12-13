@@ -1954,7 +1954,7 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
         g_activePeelTargetId.store(0, std::memory_order_relaxed);
     }
 
-    // 7. Merc stance (VR Settings > Gameplay > Monsters > Mercenary), while no tactical command or retreat
+    // 7. Merc stance (the Mercenary page's plaque, merc_stance_button.h), while no tactical command or retreat
     // has the mercenary. Defensive and Passive walk it back to your side when it strays; their targets are
     // vetoed in FilterNativeCombatTarget. Aggressive picks a quarry among the monsters around you, which
     // TryOverrideCombatTarget hands the game.

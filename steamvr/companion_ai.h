@@ -1297,9 +1297,9 @@ inline bool RestoreHirelingBaselines(std::span<uint8_t> table, size_t rowCount, 
     return true;
 }
 
-// Merc stance ([gameplay] companion_stance, VR Settings > Gameplay > Monsters > Mercenary): how the
-// mercenary fights while no tactical command is active. A tactical command and the low-life retreat
-// always come first. Balanced is the mod's behavior from before stances, so it is the default.
+// Merc stance ([gameplay] companion_stance, the plaque on the tabbed menu's Mercenary page,
+// merc_stance_button.h): how the mercenary fights while no tactical command is active. A tactical
+// command and the low-life retreat always come first. Balanced is the mod's behavior from before stances, so it is the default.
 // Values are the ini's: 0 Balanced, 1 Defensive, 2 Aggressive, 3 Passive, 4 Meat shield.
 enum class MercStance : uint8_t {
     Balanced = 0,    // the game's own picks, with the bodyguard peel

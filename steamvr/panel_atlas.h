@@ -84,13 +84,19 @@ constexpr int ChatKeyboardY=(TextKeyboardCaps.y+TextKeyboardCaps.h>Stash(3).y+St
 constexpr Region ChatKeyboard(int picture){return {(picture%2)*(keyboard::TexelWidth+Gap),ChatKeyboardY+(picture/2)*(keyboard::TexelHeight(keyboard::Name)+Gap),keyboard::TexelWidth,keyboard::TexelHeight(keyboard::Name)};}
 constexpr Region Digits{0,ChatKeyboard(5).y+ChatKeyboard(5).h+Gap,keyboard::TexelWidth,keyboard::TexelHeight(keyboard::Gold)};
 constexpr Region DigitsLit{KeyboardLit.x,Digits.y,keyboard::TexelWidth,keyboard::TexelHeight(keyboard::Gold)};
-constexpr int StaticWidth=1536,StaticHeight=[]{
+// The image's height before the merc stance plaques: everything above.
+constexpr int StaticBelow=[]{
     int h=Digits.y+Digits.h;
     const int stash=Stash(StashRegions-1).y+Stash(StashRegions-1).h+Gap;
     if(stash>h)h=stash;
     const int mark=TabHighlight.y+TabHighlight.h+Gap;
     return mark>h?mark:h;
 }();
+// At the bottom: the Mercenary page's stance plaque (merc_stance_button.h), one row per stance,
+// plain then lit beside it. 384 x 96: four times its height wide, for the name over what it does.
+constexpr int MercStanceWidth=384,MercStanceHeight=96,MercStancePictures=10;
+constexpr Region MercStance(int i){return {(i%2)*(MercStanceWidth+Gap),StaticBelow+Gap+(i/2)*(MercStanceHeight+Gap),MercStanceWidth,MercStanceHeight};}
+constexpr int StaticWidth=1536,StaticHeight=MercStance(MercStancePictures-1).y+MercStanceHeight;
 // Right of the pointer, above the compass: the floating map's grab hint (grab_hint.h), its sign's frames, the glow
 // reaching out and the border's strips, so the hint needs no swapchain of its own.
 constexpr Region GrabHint{Pointer.x+Pointer.w+Gap,0,grabhint::AtlasWidth,grabhint::AtlasHeight};
