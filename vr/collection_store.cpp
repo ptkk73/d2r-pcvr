@@ -284,6 +284,9 @@ std::map<uint32_t, std::pair<int, int>> g_sizes;
 std::set<uint32_t> g_quest;   // quest items (the tables' "quest" column): never the collection's
 std::map<uint32_t, std::string> g_baseType;                          // base code -> its item type ("crs" -> "swor")
 std::map<std::string, std::pair<std::string, std::string>> g_equiv;   // item type -> Equiv1, Equiv2 (itemtypes.txt)
+std::map<uint32_t,int> g_socketCaps;
+std::map<std::string,std::array<int,5>> g_socketLevels;
+std::filesystem::path g_itemTables;
 bool g_sizesRead = false;
 
 uint32_t CodeKey(const std::string& code) {
@@ -311,6 +314,7 @@ void ReadSizes() {
         }
     }
     if (excel.empty()) { Log("Frame collection: no extracted item tables beside the game; item sizes unknown (2 x 4 assumed)"); return; }
+    g_itemTables=excel;
     for (const wchar_t* name : {L"armor.txt", L"weapons.txt", L"misc.txt"}) {
         std::ifstream file(excel / name);
         std::string line;
@@ -322,13 +326,15 @@ void ReadSizes() {
             return -1;
         };
         const int code = column("code"), width = column("invwidth"), height = column("invheight"), quest = column("quest"),
-                  type = column("type");
+                  type = column("type"), sockets=column("gemsockets");
         if (code < 0 || width < 0 || height < 0) continue;
         while (std::getline(file, line)) {
             std::vector<std::string> row;
             std::stringstream cells(line); std::string cell;
             while (std::getline(cells, cell, '\t')) row.push_back(cell);
             if (int(row.size()) <= std::max({code, width, height}) || row[size_t(code)].empty()) continue;
+            if(sockets>=0&&sockets<int(row.size())&&std::atoi(row[sockets].c_str())>0)
+                g_socketCaps[CodeKey(row[code])]=std::atoi(row[sockets].c_str());
             if (quest >= 0 && quest < int(row.size()) && std::atoi(row[size_t(quest)].c_str()) > 0)
                 g_quest.insert(CodeKey(row[size_t(code)]));
             if (type >= 0 && type < int(row.size()) && !row[size_t(type)].empty())
@@ -342,18 +348,25 @@ void ReadSizes() {
         std::string line;
         std::vector<std::string> header;
         if (std::getline(file, line)) { std::stringstream cells(line); std::string cell; while (std::getline(cells, cell, '\t')) header.push_back(cell); }
+        const char* columns[]={"MaxSockets1","MaxSocketsLevelThreshold1","MaxSockets2","MaxSocketsLevelThreshold2","MaxSockets3"};
+        int indices[]={-1,-1,-1,-1,-1};
         int code = -1, equiv1 = -1, equiv2 = -1;
         for (size_t i = 0; i < header.size(); ++i) {
             if (header[i] == "Code") code = int(i);
             if (header[i] == "Equiv1") equiv1 = int(i);
             if (header[i] == "Equiv2") equiv2 = int(i);
+            for(int j=0;j<5;++j)if(header[i]==columns[j])indices[j]=int(i);
         }
         while (code >= 0 && equiv1 >= 0 && std::getline(file, line)) {
             std::vector<std::string> row;
             std::stringstream cells(line); std::string cell;
             while (std::getline(cells, cell, '\t')) row.push_back(cell);
             const auto at = [&](int i) { return i >= 0 && i < int(row.size()) ? row[size_t(i)] : std::string(); };
-            if (!at(code).empty()) g_equiv[at(code)] = {at(equiv1), at(equiv2)};
+            if (!at(code).empty()) {
+                g_equiv[at(code)] = {at(equiv1), at(equiv2)};
+                auto& limits=g_socketLevels[at(code)];
+                for(int j=0;j<5;++j)limits[j]=indices[j]<0?(j==1?25:j==3?40:0):std::atoi(at(indices[j]).c_str());
+            }
         }
     }
     char line[96];
@@ -1207,6 +1220,24 @@ bool InCollectionBand(uint32_t sharedStashPage) {
 
 uint32_t RunewordRecordOf(const D2RL::Items::ItemInfo& item) { return RunewordOfItem(item); }
 std::string ItemTypeChain(uint32_t code) { return TypeChain(code); }
+std::array<int,5> SocketLimits(uint32_t code) {
+    ReadSizes();
+    const auto cap=g_socketCaps.find(code);
+    const auto base=g_baseType.find(code);
+    if(cap==g_socketCaps.end()||base==g_baseType.end()||IsQuest(code))return {};
+    const auto type=g_socketLevels.find(base->second);
+    if(type==g_socketLevels.end())return {};
+    auto limits=type->second;
+    for(int j:{0,2,4})limits[j]=std::clamp(limits[j],0,std::min(6,cap->second));
+    return limits;
+}
+std::wstring ItemTablesPath(){ReadSizes();return g_itemTables.wstring();}
+std::vector<uint32_t> BaseCodes() {
+    ReadSizes();
+    std::vector<uint32_t> codes;
+    for(const auto& item:g_baseType)if(!IsQuest(item.first))codes.push_back(item.first);
+    return codes;
+}
 int ItemClassSkills(uint64_t item) { return ClassSkillsOf(D2RL::ItemHandle(item)); }
 uint32_t TorchCode() { return kTorchCode; }
 

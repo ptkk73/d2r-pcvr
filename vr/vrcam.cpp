@@ -44,6 +44,8 @@
 #include "bow_signatures.h"
 #include "../steamvr/dropped_item_labels.h"
 #include "../steamvr/loot_aim.h"
+#include "../steamvr/rune_guide.h"
+#include "rune_target.h"
 #include "../steamvr/arm_pointing.h"
 #include "../steamvr/aim_reach.h"
 #include "../steamvr/grip_aim.h"
@@ -6511,6 +6513,11 @@ void Publish(uintptr_t item, bool tooFar, bool pointed) {
         for (int i = 0; i < 3; ++i) g_glowRgb[i].store(rgb[i]);
         g_glowQuality.store(quality);
     }
+    uint32_t itemClass=0;
+    if(pointed&&Rd(item+4,itemClass)) {
+        framevr::runeguide::groundTarget.store(framevr::runeguide::Target(item,itemClass,id));
+        framevr::runeguide::groundAt.store(GetTickCount64());
+    } else framevr::runeguide::groundAt.store(0);
     g_glowFar.store(tooFar);
     g_glowUnit.store(item);
     g_glowAt.store(GetTickCount64());

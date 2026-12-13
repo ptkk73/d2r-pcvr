@@ -137,6 +137,7 @@
 #include "stash_buttons.h"
 #include "collection_tab_button.h"
 #include "collection_draw.h"
+#include "rune_guide_draw.h"
 #include "collection_ui_image.h"
 #include "collection_art.h"
 #include "collection_pointer.h"
@@ -736,6 +737,10 @@ struct CollectionPaintJob {
     std::string tooltipRanges;   // the same item's possible ranges, for a found entry
     int uiW = 0, uiH = 0;        // the page's rectangle in the game's UI image (variant B); 0: none
     collection::draw::Carried carried;   // the item in the hand, at the laser
+    std::shared_ptr<const runeguide::Recipes> recipes;
+    runeguide::Snapshot runes;
+    std::shared_ptr<const runeguide::Book> runeBook{};
+    runeguide::Browser browser{};
     collection::draw::InventoryTip inventory;   // the inventory item under the laser (its card at the page's edge)
 };
 struct CollectionPainted {
@@ -763,7 +768,11 @@ LatestWorker<CollectionPaintJob,CollectionPainted> collectionPainter([](const Co
     if(!painter)painter=std::make_unique<settings::draw::Painter>();
     if(!painter->Ready())return CollectionPainted{{},painter->Error(),0.0};
     if(!painter->Begin())return CollectionPainted{{},painter->Error(),0.0};
-    collection::draw::Paint(*painter,job.library,job.view,CollectionIcon,job.tooltip,job.tooltipRanges,job.carried,job.inventory);
+    if(job.runeBook){
+        auto browser=job.browser;
+        runeguide::Browse(*job.runeBook,browser,job.runes,painter.get());
+    }else if(job.recipes)runeguide::Paint(*painter,*job.recipes,job.runes);
+    else collection::draw::Paint(*painter,job.library,job.view,CollectionIcon,job.tooltip,job.tooltipRanges,job.carried,job.inventory);
     CollectionPainted out{painter->End(),{},0.0};
     if(job.uiW>0&&job.uiH>0&&!out.pixels.empty()) {   // variant B: ready for the UI image, off the render thread
         out.ui=collection::uiimage::Convert(out.pixels,panelatlas::Collection.w,int(collection::panel::CanvasWidth),
@@ -1476,7 +1485,15 @@ bool menuAlertReady=false;
 bool statsPagesReady=false,statsPagesShown=false,statsPageCapture=false;
 int statsPageHover=-1;
 bool statsIconReady=false,statsShown=false,statsLit=false;
-statsbutton::Press statsPress;
+statsbutton::Press statsPress,runePress;
+runeguide::Browser runeBrowser;
+std::shared_ptr<const runeguide::Book> runeBook;
+bool runeButtonShown=false,runeButtonLit=false;
+respecbutton::Spot RuneSpot(float width,float height,bool page){
+    const float band=std::min(height,width*9.f/16.f);
+    if(page)return {0,(height-band)*.5f,1.18f*band,.944f*band};
+    return {.766f*band,height*.5f-.76f*band,.215f*band,.092f*band};
+}
 // The floating map's grab hint (grab_hint.h): its glows painted into the static image this session; its sign too.
 bool grabHintReady=false,grabHintSigns=false;
 // An item let go outside the tabbed menu drops (menu_drop.h): the pad's X, the controller
@@ -1850,6 +1867,7 @@ void ClearInput() {
     gamestate::MenuMap(false);
     menuControls.Suspend();menuNavigation.Reset();nativeMenuPad={};laserClick={};npcConfirm.Reset();statsDrag.Reset();panelinput::UseController();
     stashInput.Reset();stashShown=false;stashPad=0;
+    runePress.Reset();runeButtonShown=false;runeBrowser.open=false;runeguide::browsing.store(false);
     statsPress.Reset();statsShown=statsLit=false;statsPagesShown=statsPageCapture=false;menuDrop.Reset();
     mercStancePress.Reset();mercStanceShown=mercStanceLit=mercMenuOpen=false;mercMenuHover=-1;
     handControls.Suspend();
@@ -3560,6 +3578,29 @@ void MenuPointer(const menus::Pad& controls) {
             dotPose.orientation={board.orientation.x,board.orientation.y,board.orientation.z,board.orientation.w};
         }
     }
+    runeButtonShown=stashArtReady&&spatialReady&&!journalMode&&!settingsModel.open&&!chatShown&&
+        (gamestate::StashButtonsShown()||runeguide::inventoryOpen.load())&&
+        !collection::TabWanted()&&!gamestate::CursorItemHeld()&&!gamestate::GoldBoxShown();
+    if(!runeButtonShown)runeBrowser.open=false;
+    const bool wasBrowsing=runeBrowser.open;
+    const auto runeSpot=RuneSpot(surface.width,surface.height,wasBrowsing);
+    const bool onRune=runeButtonShown&&pointerHit&&aimTracked&&!mouseDown&&!rightMouseDown&&
+        respecbutton::Hit(runeSpot,surface.width,surface.height,hit.u,hit.v);
+    runeButtonLit=onRune&&!wasBrowsing;
+    const bool runeClick=runePress.Step(onRune&&focused,pressed,GetTickCount64());
+    if(wasBrowsing){
+        runeBrowser.level=interactionInput.snapshot.experience.level;
+        const float x=onRune?1280.f*(.5f+((hit.u-.5f)*surface.width-runeSpot.x)/runeSpot.width):-1.f;
+        const float y=onRune?1024.f*(.5f+((hit.v-.5f)*surface.height+runeSpot.y)/runeSpot.height):-1.f;
+        runeguide::Browse(*runeBook,runeBrowser,runeguide::Stock(gamestate::LocalPlayer()),nullptr,x,y,runeClick);
+    }else if(runeClick){
+        if(!runeBook||runeBook->empty())
+            runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
+        runeBrowser.open=true;runeBrowser.entry=-1;runeBrowser.cubePage=-1;runeBrowser.hover=0;runeBrowser.picker=false;
+    }
+    const bool runeOwns=wasBrowsing||onRune||runePress.Held();
+    const bool surfaceHit=pointerHit;
+    if(runeOwns)pointerHit=false; // keep underlying stash controls from receiving guide clicks
     // The Advanced Stats button below the tabbed menu's hint row (stats_button.h): the laser
     // on it moves no game cursor; a trigger pull begun on it sends the game one View (the
     // pad's View, which opens Advanced Stats; Start would close the menu; VR controllers have no View free).
@@ -3855,7 +3896,8 @@ void MenuPointer(const menus::Pad& controls) {
             }
         }
     }
-    const bool onButton=onStats||onRespec||onMercStance||onMercMenu||stashHover>=0||onKeyboard||onCollectionTab||onCollectionPage||onBlockedArrow||plaqueHover>=0||
+    if(runeOwns)pointerHit=surfaceHit;
+    const bool onButton=runeOwns||onStats||onRespec||onMercStance||onMercMenu||stashHover>=0||onKeyboard||onCollectionTab||onCollectionPage||onBlockedArrow||plaqueHover>=0||
                         statsPageHover>=0||statsPageCapture;   // a stamped button: no game cursor, no game trigger
     // An item on the game's cursor and a trigger pull begun off the menu's art (past or on the
     // hide, or the band's see-through margins): the pad's X, the controller menu's own Drop for
@@ -3895,7 +3937,7 @@ void MenuPointer(const menus::Pad& controls) {
     // (bearstonem's review of #608, point 1).
     // And only where the stash's tab and page are read off its picture (2244 x 2352, review point 3):
     // at any other size the pad stays as on main.
-    const bool stashControls=spatialReady&&!journalMode&&gamestate::StashButtonsShown()&&!wasNative&&stashImageSized.load();
+    const bool stashControls=!runeOwns&&spatialReady&&!journalMode&&gamestate::StashButtonsShown()&&!wasNative&&stashImageSized.load();
     // At the stash the sticks are the tabs' and nothing else's, laser or no laser (owner
     // 2026-11-22: no stick walking the inventory's or the stash's items).
     if(stashControls)navigation.lx=navigation.ly=navigation.rx=navigation.ry=0;
@@ -4673,7 +4715,7 @@ void RequestCollectionPaint(bool force=false) {
     collectionRequestAt=GetTickCount64();   // for the "reached the atlas N ms after the click" report
     collectionPaintRequest=collectionPainter.Submit({collection::TabLibrary(),collection::TabView(),
         noRoom?std::string("No room in your inventory\n")+answer.text:answer.text,answer.ranges,
-        collectionInUi.load()?collectionUiW:0,collectionInUi.load()?collectionUiH:0,collectionCarried,InventoryTipOf(inventoryAnswer)});
+        collectionInUi.load()?collectionUiW:0,collectionInUi.load()?collectionUiH:0,collectionCarried,{},{},{},{},InventoryTipOf(inventoryAnswer)});
     if(!collectionPaintRequest){
         static ULONGLONG reportAt=0;const auto now=GetTickCount64();
         if(now>=reportAt){Say("Frame collection: the background painter did not take the request");reportAt=now+5000;}
@@ -6135,7 +6177,7 @@ void Input() {
         }
     } else leatherStow.Reset();
     if(!settingsOwned&&!settingsChord)MenuPointer(laserPad(controls));
-    else {stashInput.Reset();stashShown=false;stashPad=0;menuDrop.Reset();statsDrag.Reset();nativeMenuPad={};menuNavigation.Reset();npcConfirm.Reset();panelinput::UseController();pointerVisible=pointerHit=false;triggerWasDown=UiFloat(trigger,0)>.2f;cancelWasDown=Bool(secondary,0);}
+    else {runeButtonShown=false;runePress.Reset();stashInput.Reset();stashShown=false;stashPad=0;menuDrop.Reset();statsDrag.Reset();nativeMenuPad={};menuNavigation.Reset();npcConfirm.Reset();panelinput::UseController();pointerVisible=pointerHit=false;triggerWasDown=UiFloat(trigger,0)>.2f;cancelWasDown=Bool(secondary,0);}
     // The native Back went to the game above; one it leaves unanswered closes the menu (leather::Back).
     if(leatherBack.Step(leatherMode&&!settingsOwned&&!settingsChord,(controls.buttons&menus::B)!=0,mouseDown||rightMouseDown,
                         gamestate::PanelChanges(),GetTickCount64())&&gamestate::CloseLeatherMenu())
@@ -11416,6 +11458,13 @@ void EndPair() {
     }
     XrCompositionLayerQuad stashQuads[stashbuttons::ButtonCount]={};
     for(auto& quad:stashQuads)quad.type=XR_TYPE_COMPOSITION_LAYER_QUAD;
+    if(book.subImage.swapchain&&runeButtonShown&&!runeBrowser.open&&staticChain&&!collection::TabWanted()){
+        const auto size=UiSurfaceSize();const auto at=UiSurfacePose();const auto q=Q(at.orientation);
+        const auto spot=RuneSpot(size.width,size.height,false);
+        const auto p=V(at.position)+math::Rotate(q,{spot.x,spot.y,.004f});
+        motionQuad(stashQuads[2],XrPose({p,q}),spot.width,spot.height,Rect(panelatlas::Stash(4+runeButtonLit)),staticChain);
+        stashQuads[2].layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    }
     if(book.subImage.swapchain&&stashShown&&staticChain) {
         const auto size=UiSurfaceSize();const auto at=UiSurfacePose();const auto q=Q(at.orientation);
         for(int i=0;i<stashbuttons::TabButtonCount;++i) {
@@ -11456,6 +11505,42 @@ void EndPair() {
     // clicks or its laser (bearstonem's review of #608, point 2).
     if(collection::TabWanted()&&!gamestate::StashButtonsShown()){collection::TabSetWanted(false);Say("Frame collection: no stash up - the page put away");}
     collectionOpen=collection::TabWanted();
+    // The guide borrows the Collection atlas only while that page is closed.
+    // Drop obsolete worker IDs on transitions so neither panel displays the other's image.
+    static runeguide::Snapshot requestedGuide;
+    const bool groundGuide=headSpace&&!spatialMode&&!panelMode&&!blackMenu&&inWorld&&inWorld()&&
+        !interactionOutput.wheel&&!bodyCalibration.Active()&&!campfirePointer.load()&&!gamestate::MenuOpen();
+    static runeguide::Browser requestedBrowser;
+    if(!spatialMode||!SurfacePlaced()||collectionOpen||settingsModel.open||journalMode||chatShown||
+       !(gamestate::StashButtonsShown()||runeguide::inventoryOpen.load()))runeBrowser.open=false;
+    const bool browsing=runeBrowser.open&&layer;
+    runeguide::browsing.store(browsing);
+    const auto guide=browsing?runeguide::Stock(gamestate::LocalPlayer()):layer&&(groundGuide||(spatialMode&&SurfacePlaced()))&&!collectionOpen&&!settingsModel.open&&
+        !journalMode&&!chatShown&&!gamestate::CursorItemHeld()?
+        runeguide::Current(gamestate::LocalPlayer(),GetTickCount64(),groundGuide):runeguide::Snapshot{};
+    const auto browser=browsing?runeBrowser:runeguide::Browser{};
+    if(browser.open!=requestedBrowser.open||(!browsing&&guide!=requestedGuide)){
+        collectionPaintRequest=0;
+        collectionImageReady=false;
+        requestedGuide=guide;requestedBrowser=browser;
+    }
+    if(browsing||guide.Preview()){
+        if((!collectionImageReady||browser!=requestedBrowser||guide!=requestedGuide)&&
+           !collectionPaintRequest&&!collectionAtlasPending){
+            CollectionPaintJob job{};
+            if(browsing){
+                job.runeBook=runeBook;job.browser=browser;
+            }else{
+                static const auto recipes=std::make_shared<const runeguide::Recipes>(
+                    runeguide::Catalog(collection::TabLibrary()));
+                job.recipes=recipes;
+            }
+            job.runes=guide;
+            collectionPaintRequest=collectionPainter.Submit(std::move(job));
+            if(collectionPaintRequest){requestedGuide=guide;requestedBrowser=browser;}
+        }
+        TakeCollectionPicture();
+    }
     collectionView=collection::TabView();
     if(collectionOpen!=collectionWasOpen){
         Say(collectionOpen?"Frame collection: the panel is asked for":"Frame collection: the panel is put away");
@@ -11511,6 +11596,28 @@ void EndPair() {
     if(collectionOnScreen!=collectionWasOnScreen){
         Say(collectionOnScreen?"Frame collection: the panel is on screen (its quad is submitted)":"Frame collection: the panel is off screen");
         collectionWasOnScreen=collectionOnScreen;
+    }
+    if(browsing&&collectionImageReady){
+        const auto pose=UiSurfacePose();const auto size=UiSurfaceSize();const auto q=Q(pose.orientation);
+        const auto spot=RuneSpot(size.width,size.height,true);
+        const auto p=V(pose.position)+math::Rotate(q,{spot.x,spot.y,.006f});
+        motionQuad(collectionPanel,XrPose({p,q}),spot.width,spot.height,Rect(panelatlas::Collection),sharedChain);
+    }
+    if(guide.Preview()&&collectionImageReady&&!collectionAtlasPending&&count<contentLimit) {
+        if(groundGuide) {
+            motionQuad(collectionPanel,XrPose({{.36f,.04f,-.89f},math::Yaw(-.38f)}),
+                       .53f,.424f,Rect(panelatlas::Collection),sharedChain);
+            collectionPanel.space=headSpace;
+        } else {
+            const auto pose=UiSurfacePose();const auto size=UiSurfaceSize();
+            const auto q=Q(pose.orientation);
+            const float width=.48f*size.width;
+            const float centerY=(upperBandMenuMode||gamestate::StashButtonsShown())?
+                -panels::UpperBandOffset(size):0.f;
+            const auto offset=math::Rotate(q,{(uiCursorU<.5f?.25f:-.25f)*size.width,centerY,.012f});
+            motionQuad(collectionPanel,XrPose({V(pose.position)+offset,q}),width,width*.8f,
+                       Rect(panelatlas::Collection),sharedChain);
+        }
     }
     if(collectionOnScreen){
         motionQuad(collectionPanel,collectionPose,collectionShownWidth,collectionShownHeight,

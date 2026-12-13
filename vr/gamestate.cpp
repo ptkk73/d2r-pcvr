@@ -67,6 +67,14 @@
 #ifdef D2RVR_NATIVE_OPENXR
 #include "logging.h"
 #include "panel_input.h"
+#include "rune_guide.h"
+#include <climits>
+#include <D2RLPlugin/game_rules.h>
+#include "collection_store.h"
+#include "runeword_rolls.h"
+#include "../steamvr/collection_view.h"
+#include <sstream>
+#include "loot_beams.h"
 #include "render_resolution.h"
 #include "active_effects.h"
 #include "settings_menu.h"
@@ -758,6 +766,214 @@ void ProbeStashWidgets(const PluginContext* ctx) {
     if (line != last) { last = line; Log(line.c_str()); }
 }
 
+#ifdef D2RVR_NATIVE_OPENXR
+Inventory::IterationAction __cdecl CountRunes(const PluginContext*,const Items::ItemInfo* item,void* data) noexcept {
+    if(item) {
+        const int rune=framevr::lootbeams::RuneNumber(item->code);
+        const int gem=framevr::runeguide::GemIndex(item->code);
+        if(rune||gem) {
+            auto& stock=*static_cast<framevr::runeguide::Snapshot*>(data);
+            auto& count=rune?stock.counts[rune]:stock.gems[gem];
+            count+=std::min(INT_MAX-count,std::max(1,int(item->quantity)));
+        }
+    }
+    return Inventory::IterationAction::Continue;
+}
+// The SDK exposes the combined Items row by class ID. Locate its code
+// column using known rows, then verify the reverse lookup before using it.
+uint32_t GuideBaseCode(uint32_t id) {
+    using namespace DataTables;
+    if(!g_tables->getRow)return {};
+    RowView row{};row.structSize=RowViewSize;
+    if(g_tables->getRow(g_ctx,g_bank,TableId::Items,id,&row)!=DataTables::Result::Success||!row.row)return {};
+    static uint64_t revision=0;
+    static auto bank=g_bank;
+    static int offset=-1;
+    if(offset<0||revision!=row.revision||bank!=g_bank){
+        revision=row.revision;bank=g_bank;offset=-1;
+        uint32_t size=0;
+        const auto* probe=ItemRow(Four("r01 "),&size);
+        if(!probe)return {};
+        for(uint32_t i=0;i+4<=size;++i){
+            if(memcmp(probe+i,"r01 ",4))continue;
+            uint32_t otherSize=0;
+            const auto* other=ItemRow(Four("r02 "),&otherSize);
+            if(other&&i+4<=otherSize&&!memcmp(other+i,"r02 ",4)){offset=int(i);break;}
+        }
+    }
+    if(offset<0||uint32_t(offset)+4>row.rowSize)return {};
+    uint32_t code=0;
+    memcpy(&code,static_cast<const uint8_t*>(row.row)+offset,4);
+    RowView check{};check.structSize=RowViewSize;
+    if(g_tables->findRowByCode(g_ctx,g_bank,TableId::Items,code,&check)!=DataTables::Result::Success||
+       check.rowIndex!=id)return {};
+    return code;
+}
+
+const GameRuleService* guideRules=nullptr;
+struct GuideLookup {
+    uint32_t runtimeId,classId;
+    Items::ItemInfo info{};
+};
+Inventory::IterationAction __cdecl FindBase(const PluginContext*,const Items::ItemInfo* item,void* data) noexcept {
+    auto& lookup=*static_cast<GuideLookup*>(data);
+    if(!item||item->runtimeId!=lookup.runtimeId||item->classId!=lookup.classId)
+        return Inventory::IterationAction::Continue;
+    lookup.info=*item;
+    return Inventory::IterationAction::Stop;
+}
+Items::ItemInfo GuideItem(const PluginContext* ctx,PlayerHandle player,uint32_t id,uint32_t runtimeId,bool ground){
+    GuideLookup lookup{runtimeId,id};
+    using C=Items::ItemContainer;
+    for(auto container:{C::Inventory,C::PersonalStash,C::SharedStash,C::Equipment,C::Cube,C::Trade,C::Ground}){
+        if(ground!=(container==C::Ground))continue;
+        Inventory::ItemFilter filter{};filter.structSize=Inventory::ItemFilterSize;
+        filter.containerMask=Items::ContainerBit(container);
+        g_inventory->forEachInventoryItem(ctx,player,&filter,&FindBase,&lookup);
+        if(lookup.info.handle)break;
+    }
+    return lookup.info;
+}
+void ReadPotential(const PluginContext* ctx,PlayerHandle player,uint32_t code,bool ground,
+                   framevr::runeguide::Snapshot& stock){
+    const auto limits=framevr::collection::SocketLimits(code);
+    if(!limits[0]&&!limits[2]&&!limits[4])return;
+    stock.limits=limits;
+    stock.quality=int((stock.target>>29)&3);
+    stock.types=framevr::collection::ItemTypeChain(code);
+    const auto item=GuideItem(ctx,player,stock.itemClass,uint32_t(stock.target>>32),ground);
+    if(item.handle){
+        if(item.socketCount||int(item.quality)!=stock.quality){stock.types.clear();return;}
+        stock.itemLevel=int(item.itemLevel);
+        uint32_t maximum=0;
+        if(guideRules&&guideRules->getMaxSockets&&
+           guideRules->getMaxSockets(ctx,item.handle,&maximum)==GameRules::Result::Success&&maximum<=6){
+            stock.maximum=int(maximum);
+            if(!maximum)stock.types.clear();
+            return;
+        }
+    }
+    if(stock.itemLevel>0){
+        stock.maximum=limits[stock.itemLevel<=limits[1]?0:stock.itemLevel<=limits[3]?2:4];
+        if(!stock.maximum)stock.types.clear();
+    }
+    else if(limits[0]==limits[2]&&limits[2]==limits[4])stock.maximum=limits[0];
+}
+void UpdateWishlist(const framevr::runeguide::Snapshot& stock,const framevr::runeguide::Pins& pins){
+    namespace guide=framevr::runeguide;
+    namespace catalog=framevr::collection;
+    static guide::Pins previous;
+    static std::array<int,34> counts{};
+    static bool known=false;
+    static auto bank=g_bank;
+    static std::map<uint32_t,std::string> types;
+    static std::array<int,34> required{};
+    static guide::Wishlist result;
+    const auto& library=catalog::TabLibrary();
+    constexpr auto category=catalog::Category::Runewords;
+    if(!library.Size(category))return;
+    if(previous!=pins||bank!=g_bank||stock.session!=result.session||!guide::Wishes()){
+        if(bank!=g_bank){types.clear();bank=g_bank;}
+        previous=pins;required={};result={};result.session=stock.session;
+        // Resolve base IDs once per bank, only after the first pin.
+        if(types.empty())for(auto code:catalog::BaseCodes()){
+            const auto chain=catalog::ItemTypeChain(code);
+            if(!catalog::RunewordFits(chain,"weap tors helm shld"))continue;
+            DataTables::RowView row{};row.structSize=DataTables::RowViewSize;
+            if(g_tables->findRowByCode(g_ctx,g_bank,DataTables::TableId::Items,code,&row)==DataTables::Result::Success)
+                types.emplace(row.rowIndex,chain);
+        }
+        for(uint32_t i=0;i<library.Size(category);++i){
+            const auto* entry=library.At(category,i);
+            if(!entry||!pins.ids.count(entry->recordId))continue;
+            std::istringstream input(entry->extra);
+            std::string code;int sockets=0;
+            std::array<int,34> need{};
+            while(input>>code){
+                const int n=framevr::lootbeams::RuneNumber(catalog::Library::CodeOf(code));
+                if(n){++need[n];++sockets;}
+            }
+            if(sockets<2||sockets>6)continue;
+            for(int n=1;n<=33;++n)required[n]=std::max(required[n],need[n]);
+            for(const auto& [id,chain]:types)
+                if(catalog::RunewordFits(chain,entry->base))result.bases[id]|=1u<<sockets;
+        }
+    }else if(counts==stock.counts&&known==stock.known)return;
+    counts=stock.counts;known=stock.known;
+    for(int n=1;n<=33;++n)result.missing[n]=known&&counts[n]<required[n];
+    guide::PublishWishes(std::make_shared<const guide::Wishlist>(result));
+}
+void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
+    namespace guide=framevr::runeguide;
+    static PlayerHandle session=InvalidPlayerHandle;
+    static uint64_t next=0;
+    static std::array<uint32_t,34> classes{};
+    static guide::Snapshot stock;
+    if(player!=session) {
+        session=player;classes={};stock={};next=0;guide::Publish({});guide::PublishWishes(nullptr);
+    }
+    const bool ground=!g_menu.load();
+    const auto target=guide::Hover(now,ground);
+    const bool candidate=(target&0x80000000u)!=0;
+    const auto id=uint32_t(target)&0x1fffffffu;
+    const bool completed=!candidate&&(target&0x40000000u);
+    const int sockets=candidate||completed?0:int(target>>32);
+    const bool browsing=guide::browsing.load();
+    const auto pins=guide::Pinned();
+    const bool tracking=!pins.ids.empty();
+    if(!tracking&&guide::Wishes())guide::PublishWishes(nullptr);
+    if((!target&&!browsing&&!tracking)||player==InvalidPlayerHandle||!g_inventory||!g_tables||!g_tables->findRowByCode||!g_inventory->forEachInventoryItem)return;
+    if(!classes[1]) {
+        for(int i=1;i<=33;++i) {
+            DataTables::RowView row{};row.structSize=DataTables::RowViewSize;
+            const auto code=DataTables::MakeFourCC('r',char('0'+i/10),char('0'+i%10),' ');
+            if(g_tables->findRowByCode(ctx,g_bank,DataTables::TableId::Items,code,&row)==DataTables::Result::Success)
+                classes[i]=row.rowIndex;
+        }
+    }
+    const auto found=std::find(classes.begin()+1,classes.end(),id);
+    const bool rune=id&&found!=classes.end();
+    static bool wasGround=false;
+    static uint64_t retry=0;
+    const bool incomplete=(completed&&stock.evaluation.name.empty())||(stock.quality&&!stock.itemLevel);
+    if(stock.target!=target||ground!=wasGround||(incomplete&&now>=retry)){
+        stock.target=target;stock.itemClass=id;wasGround=ground;retry=now+1000;
+        stock.evaluation={};stock.rune=stock.sockets=0;
+        stock.types.clear();stock.quality=stock.itemLevel=stock.maximum=0;stock.limits={};
+        if(completed){
+            const auto item=GuideItem(ctx,player,id,uint32_t(target>>32),ground);
+            if(item.handle)stock.evaluation=guide::rolls::Evaluate(ctx,g_items,item);
+        }else if(!rune&&(sockets||candidate)){
+            const auto code=GuideBaseCode(id);
+            if(sockets)stock.types=framevr::collection::ItemTypeChain(code);
+            else if(code)ReadPotential(ctx,player,code,ground,stock);
+        }
+    }
+    if(completed&&!browsing&&!tracking){
+        stock.session=player;
+        guide::Publish(stock);
+        return;
+    }
+    if(!rune&&stock.types.empty()&&!browsing&&!tracking)return;
+    if(now>=next) {
+        next=now+(tracking&&!target&&!browsing?1000:500);
+        stock.counts={};stock.gems={};stock.session=player;
+        Inventory::ItemFilter filter{};filter.structSize=Inventory::ItemFilterSize;
+        using C=Items::ItemContainer;
+        stock.known=true;
+        for(auto container:{C::Inventory,C::PersonalStash,C::SharedStash}) {
+            filter.containerMask=Items::ContainerBit(container);
+            if(g_inventory->forEachInventoryItem(ctx,player,&filter,&CountRunes,&stock)!=Inventory::Result::Success)
+                stock.known=false;
+        }
+    }
+    stock.itemClass=id;stock.sockets=sockets;
+    stock.rune=sockets||!id||found==classes.end()?0:int(found-classes.begin());
+    if(tracking)UpdateWishlist(stock,pins);
+    guide::Publish(stock);
+}
+#endif
+
 // On the UI thread: the two hands of the active set.
 void QueueMenuSurvey(const char* panel);   // below: the menu survey
 void RunMenuSurvey();
@@ -780,6 +996,7 @@ void __cdecl ReadItems(const PluginContext* ctx, void* token) noexcept {
     ProbeStashWidgets(ctx);
     RunMenuSurvey();
 #ifdef D2RVR_NATIVE_OPENXR
+    ReadRuneGuide(ctx,havePlayer?player:InvalidPlayerHandle,GetTickCount64());
     respec::Poll();   // Reset Skills & Stats: the minted token's native use (respec.cpp)
     panelinput::MaintainWorldController(havePlayer,g_menu.load()!=0);
     MaintainToolbar(ctx);
@@ -1213,6 +1430,11 @@ SharedEvents::UiMessageAction __cdecl OnUiMessage(const PluginContext* ctx, cons
             [](const auto& name){return framevr::panels::OpaqueBackground(name);}));
         g_leatherMenu.store(framevr::leather::OnSheet(g_panels));
         g_statsButton.store(framevr::statsbutton::Shown(g_panels));
+#ifdef D2RVR_NATIVE_OPENXR
+        framevr::runeguide::inventoryOpen.store(g_leatherMenu.load()&&
+            std::any_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("PlayerInventory");})&&
+            std::none_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("HoradricCube")||n.starts_with("AdvancedStats");}));
+#endif
         if(std::any_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("QuestLog");}))g_tabAlerts.VisitQuest();
         g_stashButtons.store(framevr::stashbuttons::Shown(g_panels));
         if (!g_stashButtons.load() && framevr::collection::TabWanted()) {   // CloseAll / UnloadAll too (review of #608, point 2)
@@ -1388,6 +1610,9 @@ void Init(const PluginContext* ctx) {
         Log(b);
     }
     g_inventory = Query<InventoryService>(ctx);
+#ifdef D2RVR_NATIVE_OPENXR
+    guideRules=Query<GameRuleService>(ctx);
+#endif
     g_items = Query<ItemService>(ctx);
     g_events = Query<SharedEventService>(ctx);
     g_tables = Query<DataTableService>(ctx);
