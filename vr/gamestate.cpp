@@ -65,6 +65,8 @@
 #include "logging.h"
 #include "panel_input.h"
 #include "rune_guide.h"
+#include "stash_slots.h"
+#include "stash_nav.h"
 #include <climits>
 #include <D2RLPlugin/game_rules.h>
 #include "collection_store.h"
@@ -812,14 +814,124 @@ Items::ItemInfo GuideItem(const PluginContext* ctx,PlayerHandle player,uint32_t 
     }
     return lookup.info;
 }
+struct GuideCell {
+    Items::ItemContainer container=Items::ItemContainer::Inventory;
+    int x=0,y=0,page=-1,body=0,rune=0;
+    Items::ItemInfo item{};
+};
+Inventory::IterationAction __cdecl FindGuideCell(const PluginContext*,const Items::ItemInfo* item,void* data) noexcept {
+    auto& cell=*static_cast<GuideCell*>(data);
+    if(!item||item->container!=cell.container||
+       (cell.page>=0&&item->sharedStashPage!=uint32_t(cell.page)))return Inventory::IterationAction::Continue;
+    if(cell.body?item->bodyLocation!=cell.body:!framevr::collection::CoversCell(*item,cell.x,cell.y))
+        return Inventory::IterationAction::Continue;
+    cell.item=*item;
+    return Inventory::IterationAction::Stop;
+}
+// The image-strip reader only handles the original 2244-wide stash.
+// Resolve other render sizes through the controller panel instead.
+void GuideStashPage(const PluginContext* ctx,int& tab,int& page){
+    namespace nav=framevr::stashnav;
+    if(!g_widgets||!g_widgets->findPanel||!g_widgets->findWidget||
+       !HasWidgetServiceField(g_widgets,WidgetServiceGetWidgetStateFieldEnd)||!g_widgets->getWidgetState)return;
+    Widgets::WidgetHandle panel=0;
+    if(g_widgets->findPanel(ctx,"BankExpansionLayout",&panel)!=Widgets::Result::Success||!panel)return;
+    auto visible=[&](const char* name){
+        Widgets::WidgetHandle w=0;
+        Widgets::State state{};
+        return g_widgets->findWidget(ctx,panel,name,&w)==Widgets::Result::Success&&w&&
+            g_widgets->getWidgetState(ctx,w,&state)==Widgets::Result::Success&&state.visible;
+    };
+    if(visible("advancedstash_runes")){tab=nav::Runes;return;}
+    if(!visible("basicstash_container"))return;
+    if(!visible("SharedStashTabContainer")){tab=nav::Personal;return;}
+    tab=nav::Shared;
+    if(!HasWidgetServiceField(g_widgets,WidgetServiceGetTextFieldEnd)||!g_widgets->getText)return;
+    Widgets::WidgetHandle w=0;
+    char text[128]{};uint32_t needed=0;
+    if(g_widgets->findWidget(ctx,panel,"CurrentSharedStashText",&w)!=Widgets::Result::Success||!w||
+       g_widgets->getText(ctx,w,text,sizeof text,&needed)!=Widgets::Result::Success)return;
+    int number=0;
+    for(char c:text){
+        if(!c)break;
+        if(c>='0'&&c<='9'){number=number*10+c-'0';if(number>nav::PlayerPages)return;}
+        else if(number)break;
+    }
+    if(number)page=number;
+}
+GuideCell GuideUnderLaser(const PluginContext* ctx,PlayerHandle player,framevr::runeguide::Pointer& p){
+    using C=Items::ItemContainer;
+    namespace nav=framevr::stashnav;
+    GuideCell cell;
+    auto grid=[&](float x,float y,float step,int rows){
+        const float u=(p.x-x)/step,v=(p.y-y)/step;
+        if(!(u>=0&&u<10&&v>=0&&v<rows))return false;
+        cell.x=int(u);cell.y=int(v);return true;
+    };
+    const bool stash=g_stashButtons.load();
+    constexpr float scale=3840.f/2244.f;
+    if(stash&&p.x<1920){
+        if(p.tab<0||(p.tab==nav::Shared&&p.page==nav::PageUnknown))GuideStashPage(ctx,p.tab,p.page);
+        if(p.tab==nav::Runes){
+            for(const auto& slot:framevr::stashslots::Slots)
+                if(slot.tab==nav::Runes&&std::abs(p.x-slot.x*scale)<28*scale&&std::abs(p.y-slot.y*scale)<28*scale){
+                    cell.rune=(slot.code[1]-'0')*10+slot.code[2]-'0';break;
+                }
+            return cell;
+        }
+        if(p.tab==nav::Shared&&p.page>=1&&p.page<=nav::PlayerPages){
+            cell.container=C::SharedStash;cell.page=p.page-1;
+        }else if(p.tab==nav::Personal)cell.container=C::PersonalStash;
+        else return cell;
+        if(!grid(414*scale,242*scale,57.2f*scale,10))return cell;
+    }else{
+        if(!stash&&!framevr::runeguide::inventoryOpen.load())return cell;
+        Widgets::WidgetHandle panel=0;
+        Widgets::Rect bounds{};
+        const bool available=g_widgets&&g_widgets->findPanel&&g_widgets->findWidget&&g_widgets->getWidgetRect&&
+            g_widgets->findPanel(ctx,"PlayerInventoryExpansionLayout",&panel)==Widgets::Result::Success&&panel&&
+            g_widgets->getWidgetRect(ctx,panel,&bounds)==Widgets::Result::Success;
+        auto rect=[&](const char* name,Widgets::Rect& r){
+            Widgets::WidgetHandle w=0;
+            if(!available||g_widgets->findWidget(ctx,panel,name,&w)!=Widgets::Result::Success||!w||
+               g_widgets->getWidgetRect(ctx,w,&r)!=Widgets::Result::Success||r.width<=0||r.height<=0)return false;
+            // The controller panel anchors at 39.7% of the 2160-high band.
+            r.x+=1920+bounds.x;r.y+=858+bounds.y;return true;
+        };
+        Widgets::Rect r{};
+        const bool inGrid=rect("grid",r)?grid(r.x,r.y,r.width/10.f,4):
+            grid(1244*scale,668*scale,57.2f*scale,4);
+        if(!inGrid){
+            static constexpr const char* names[]={"slot_head","slot_torso","slot_right_arm","slot_left_arm"};
+            constexpr int bodies[]={1,3,4,5};
+            for(int i=0;i<4;++i)if(rect(names[i],r)&&p.x>=r.x&&p.x<r.x+r.width&&p.y>=r.y&&p.y<r.y+r.height){
+                cell.body=bodies[i];break;
+            }
+            if(!cell.body)return cell;
+            cell.container=C::Equipment;
+            ItemHandle held=InvalidItemHandle;
+            if(g_inventory->getEquippedItem&&g_items&&g_items->getItemInfo&&
+               g_inventory->getEquippedItem(ctx,player,cell.body,&held)==Inventory::Result::Success&&held){
+                Items::ItemInfo info{};info.structSize=sizeof info;
+                if(g_items->getItemInfo(ctx,held,&info)==Items::Result::Success){
+                    cell.item=info;return cell;
+                }
+            }
+        }
+    }
+    Inventory::ItemFilter filter{};filter.structSize=Inventory::ItemFilterSize;
+    filter.containerMask=Items::ContainerBit(cell.container);
+    g_inventory->forEachInventoryItem(ctx,player,&filter,&FindGuideCell,&cell);
+    return cell;
+}
 void ReadPotential(const PluginContext* ctx,PlayerHandle player,uint32_t code,bool ground,
-                   framevr::runeguide::Snapshot& stock){
+                   framevr::runeguide::Snapshot& stock,const Items::ItemInfo& direct){
     const auto limits=framevr::collection::SocketLimits(code);
     if(!limits[0]&&!limits[2]&&!limits[4])return;
     stock.limits=limits;
     stock.quality=int((stock.target>>29)&3);
     stock.types=framevr::collection::ItemTypeChain(code);
-    const auto item=GuideItem(ctx,player,stock.itemClass,uint32_t(stock.target>>32),ground);
+    const auto item=direct.handle?direct:GuideItem(ctx,player,stock.itemClass,uint32_t(stock.target>>32),ground);
     if(item.handle){
         if(item.socketCount||int(item.quality)!=stock.quality){stock.types.clear();return;}
         stock.itemLevel=int(item.itemLevel);
@@ -885,13 +997,33 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     namespace guide=framevr::runeguide;
     static PlayerHandle session=InvalidPlayerHandle;
     static uint64_t next=0;
+    static auto runeBank=g_bank;
     static std::array<uint32_t,34> classes{};
     static guide::Snapshot stock;
     if(player!=session) {
         session=player;classes={};stock={};next=0;guide::Publish({});guide::PublishWishes(nullptr);
     }
-    const bool ground=!g_menu.load()&&!guide::Hover(now,false);
-    const auto target=guide::Hover(now,ground);
+    if(player==InvalidPlayerHandle||!g_inventory||!g_inventory->forEachInventoryItem)return;
+    auto pointer=guide::Laser();
+    const bool laser=(g_stashButtons.load()||guide::inventoryOpen.load())&&pointer.at&&(pointer.at>now||now-pointer.at<350);
+    const bool ground=!laser&&!g_menu.load()&&!g_stashButtons.load()&&!guide::inventoryOpen.load();
+    const auto cell=laser?GuideUnderLaser(ctx,player,pointer):GuideCell{};
+    const auto& direct=cell.item;
+    const int directRune=cell.rune?cell.rune:framevr::lootbeams::RuneNumber(direct.code);
+    uint64_t target=guide::Hover(now,ground);
+    if(directRune)target=0x10000000u|uint32_t(directRune);
+    else if(direct.handle){
+        const auto quality=uint32_t(direct.quality);
+        target=0;
+        if(quality>=1&&quality<=3){
+            const auto key=(uint64_t(direct.runtimeId)<<32)|direct.classId;
+            if((direct.stateFlags&0x04000000u)||
+               ((direct.socketedItemCount||direct.prefixIds[0])&&framevr::collection::RunewordRecordOf(direct)!=UINT32_MAX))
+                target=key|0x40000000u;
+            else if(direct.socketCount)target=direct.classId|(uint64_t(direct.socketCount)<<32);
+            else target=key|0x80000000u|(quality<<29);
+        }
+    }
     const bool candidate=(target&0x80000000u)!=0;
     const auto id=uint32_t(target)&0x1fffffffu;
     const bool completed=!candidate&&(target&0x40000000u);
@@ -901,8 +1033,23 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     const auto pins=guide::Pinned();
     const bool tracking=!pins.ids.empty();
     if(!tracking&&guide::Wishes())guide::PublishWishes(nullptr);
-    if((!target&&!browsing&&!tracking)||player==InvalidPlayerHandle||!g_inventory||!g_tables||!g_tables->findRowByCode||!g_inventory->forEachInventoryItem)return;
-    if(!classes[1]) {
+    if(laser||target){
+        static uint64_t reportAt=0;
+        if(now>=reportAt){
+            reportAt=now+3000;
+            char line[192];
+            std::snprintf(line,sizeof line,"Frame runewords: %s xy=%.0f,%.0f tab=%d page=%d direct=%d rune=%d target=%llx",
+                ground?"ground":laser?"laser":"tooltip",pointer.x,pointer.y,pointer.tab,pointer.page,
+                int(direct.handle!=0),directRune,(unsigned long long)target);
+            Log(line);
+        }
+    }
+    if(!target&&!browsing&&!tracking){
+        if(stock.target){stock.target=0;guide::Publish({});}
+        return;
+    }
+    if(runeBank!=g_bank){classes={};runeBank=g_bank;}
+    if(!classes[1]&&g_tables&&g_tables->findRowByCode) {
         for(int i=1;i<=33;++i) {
             DataTables::RowView row{};row.structSize=DataTables::RowViewSize;
             const auto code=DataTables::MakeFourCC('r',char('0'+i/10),char('0'+i%10),' ');
@@ -911,35 +1058,35 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         }
     }
     const auto found=std::find(classes.begin()+1,classes.end(),id);
-    const bool rune=id&&found!=classes.end();
+    const int rune=directRune?directRune:(id&&found!=classes.end()?int(found-classes.begin()):0);
     static bool wasGround=false;
     static uint64_t retry=0;
-    const bool incomplete=(!rune&&(candidate||sockets||lookupSockets)&&stock.types.empty())||(completed&&stock.evaluation.name.empty())||(stock.quality&&!stock.itemLevel);
+    const bool incomplete=(!rune&&(candidate||sockets||lookupSockets)&&stock.types.empty())||(completed&&stock.evaluation.name=="Runeword")||(stock.quality&&!stock.itemLevel);
     if(stock.target!=target||ground!=wasGround||(incomplete&&now>=retry)){
         stock.target=target;stock.itemClass=id;wasGround=ground;retry=now+1000;
         stock.evaluation={};stock.rune=stock.sockets=0;
         stock.types.clear();stock.quality=stock.itemLevel=stock.maximum=0;stock.limits={};
         if(completed){
-            const auto item=GuideItem(ctx,player,id,uint32_t(target>>32),ground);
+            const auto item=direct.handle?direct:GuideItem(ctx,player,id,uint32_t(target>>32),ground);
             if(item.handle)stock.evaluation=guide::rolls::Evaluate(ctx,g_items,item);
+            if(stock.evaluation.name.empty())stock.evaluation={"Runeword","Item rolls unavailable",{}};
         }else if(!rune&&lookupSockets){
-            const auto item=GuideItem(ctx,player,id,uint32_t(target>>32),ground);
+            const auto item=direct.handle?direct:GuideItem(ctx,player,id,uint32_t(target>>32),ground);
             if(item.handle&&item.socketCount&&item.socketCount<=6){
                 stock.sockets=int(item.socketCount);
                 stock.types=framevr::collection::ItemTypeChain(item.code);
             }
         }else if(!rune&&(sockets||candidate)){
-            const auto code=GuideBaseCode(id);
+            const auto code=direct.handle?direct.code:(g_tables&&g_tables->findRowByCode?GuideBaseCode(id):0);
             if(sockets)stock.types=framevr::collection::ItemTypeChain(code);
-            else if(code)ReadPotential(ctx,player,code,ground,stock);
+            else if(code)ReadPotential(ctx,player,code,ground,stock,direct);
         }
     }
-    if(completed&&!browsing&&!tracking){
-        stock.session=player;
-        guide::Publish(stock);
+
+    if(!completed&&!rune&&stock.types.empty()&&!browsing&&!tracking){
+        guide::Publish({});
         return;
     }
-    if(!rune&&stock.types.empty()&&!browsing&&!tracking)return;
     if(now>=next) {
         next=now+(tracking&&!target&&!browsing?1000:500);
         stock.counts={};stock.gems={};stock.session=player;
@@ -954,9 +1101,9 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     }
     stock.itemClass=id;
     if(!lookupSockets)stock.sockets=sockets;
-    stock.rune=sockets||!id||found==classes.end()?0:int(found-classes.begin());
-    if(tracking)UpdateWishlist(stock,pins);
-    guide::Publish(stock);
+    stock.rune=rune;stock.pinned=pins;
+    if(tracking&&g_tables&&g_tables->findRowByCode)UpdateWishlist(stock,pins);
+    guide::Publish(stock,now,ground);
 }
 #endif
 
@@ -1415,7 +1562,7 @@ SharedEvents::UiMessageAction __cdecl OnUiMessage(const PluginContext* ctx, cons
         g_leatherMenu.store(framevr::leather::OnSheet(g_panels));
         g_statsButton.store(framevr::statsbutton::Shown(g_panels));
 #ifdef D2RVR_NATIVE_OPENXR
-        framevr::runeguide::inventoryOpen.store(g_leatherMenu.load()&&
+        framevr::runeguide::inventoryOpen.store(
             std::any_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("PlayerInventory");})&&
             std::none_of(g_panels.begin(),g_panels.end(),[](const auto& n){return n.starts_with("HoradricCube")||n.starts_with("AdvancedStats");}));
 #endif

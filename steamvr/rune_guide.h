@@ -10,7 +10,17 @@
 #include <memory>
 
 namespace framevr::runeguide {
-// The tooltip hook publishes values only. Inventory access stays on the UI thread.
+// Frame thread publishes only laser coordinates. Resolve the cells and
+// their items together on the UI thread, without retaining native pointers.
+struct Pointer {
+    uint64_t at=0;
+    float x=0,y=0; // 3840-wide native controller layout
+    int tab=-1,page=0;
+};
+inline std::mutex pointerLock;
+inline Pointer pointer;
+inline void Point(Pointer p){std::lock_guard lock(pointerLock);pointer=p;}
+inline Pointer Laser(){std::lock_guard lock(pointerLock);return pointer;}
 inline std::atomic<bool> browsing{false},inventoryOpen{false};
 inline std::atomic<uint64_t> hoveredTarget{0};
 inline std::atomic<uint64_t> hoveredAt{0};
@@ -19,10 +29,10 @@ inline std::atomic<uint64_t> groundAt{0};
 inline uint64_t Hover(uint64_t now,bool ground) {
     if(ground) {
         const auto at=groundAt.load();
-        return at&&now>=at&&now-at<300?groundTarget.load():0;
+        return at&&(now<at||now-at<600)?groundTarget.load():0;
     }
     const auto at=hoveredAt.load();
-    return at&&(now<at||now-at<500)?hoveredTarget.load():0;
+    return at&&(now<at||now-at<450)?hoveredTarget.load():0;
 }
 struct Pins {
     uint64_t profile=0;
@@ -102,9 +112,11 @@ struct Snapshot {
 };
 inline std::mutex guard;
 inline Snapshot shown;
-inline void Publish(const Snapshot& value) {
+inline uint64_t publishedAt=0;
+inline bool publishedGround=false;
+inline void Publish(const Snapshot& value,uint64_t now=0,bool ground=false) {
     std::lock_guard lock(guard);
-    shown=value;
+    shown=value;publishedAt=now;publishedGround=ground;
 }
 inline Snapshot Stock(uint64_t session) {
     Snapshot stock;
@@ -121,9 +133,11 @@ inline Snapshot Stock(uint64_t session) {
     return stock;
 }
 inline Snapshot Current(uint64_t session,uint64_t now,bool ground) {
-    const auto id=Hover(now,ground);
-    if(!session||!id)return {};
+    if(!session)return {};
     std::lock_guard lock(guard);
-    return shown.session==session&&shown.target==id?shown:Snapshot{};
+    // Do not re-sample the hook here. Its next frame may already be on
+    // another widget while this UI-thread snapshot is still being painted.
+    return shown.session==session&&publishedGround==ground&&publishedAt&&
+        (now<publishedAt||now-publishedAt<650)?shown:Snapshot{};
 }
 }

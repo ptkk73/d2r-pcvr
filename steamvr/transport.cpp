@@ -712,10 +712,6 @@ struct CollectionPaintJob {
     std::string tooltipRanges;   // the same item's possible ranges, for a found entry
     int uiW = 0, uiH = 0;        // the page's rectangle in the game's UI image (variant B); 0: none
     collection::draw::Carried carried;   // the item in the hand, at the laser
-    std::shared_ptr<const runeguide::Recipes> recipes;
-    runeguide::Snapshot runes;
-    std::shared_ptr<const runeguide::Book> runeBook{};
-    runeguide::Browser browser{};
     collection::draw::InventoryTip inventory;   // the inventory item under the laser (its card at the page's edge)
 };
 struct CollectionPainted {
@@ -737,17 +733,33 @@ const collection::draw::IconPixels* CollectionIcon(const std::string& key) {
     view.height = int(held->height);
     return &view;
 }
+// The two panels are mutually exclusive. Reuse the atlas pixels, but
+// never share jobs, worker generations, cached state or completion flags.
+struct RuneJob {
+    std::shared_ptr<const runeguide::Recipes> recipes;
+    runeguide::Snapshot runes;
+    std::shared_ptr<const runeguide::Book> runeBook{};
+    runeguide::Browser browser{};
+};
+using RunePixels=std::vector<uint8_t>;
+LatestWorker<RuneJob,RunePixels> runePainter([](const RuneJob& job){
+    thread_local auto painter=std::make_unique<settings::draw::Painter>();
+    if(!painter->Ready()||!painter->Begin())return RunePixels{};
+    if(job.runeBook){
+        auto browser=job.browser;
+        runeguide::Browse(*job.runeBook,browser,job.runes,painter.get());
+    }else if(job.recipes)runeguide::Paint(*painter,*job.recipes,job.runes);
+    return painter->End();
+});
+uint64_t runeRequest=0;
+bool runePending=false,runeReady=false;
 LatestWorker<CollectionPaintJob,CollectionPainted> collectionPainter([](const CollectionPaintJob& job) {
     const double start=hookmetrics::Nanos();
     thread_local std::unique_ptr<settings::draw::Painter> painter;
     if(!painter)painter=std::make_unique<settings::draw::Painter>();
     if(!painter->Ready())return CollectionPainted{{},painter->Error(),0.0};
     if(!painter->Begin())return CollectionPainted{{},painter->Error(),0.0};
-    if(job.runeBook){
-        auto browser=job.browser;
-        runeguide::Browse(*job.runeBook,browser,job.runes,painter.get());
-    }else if(job.recipes)runeguide::Paint(*painter,*job.recipes,job.runes);
-    else collection::draw::Paint(*painter,job.library,job.view,CollectionIcon,job.tooltip,job.tooltipRanges,job.carried,job.inventory);
+    collection::draw::Paint(*painter,job.library,job.view,CollectionIcon,job.tooltip,job.tooltipRanges,job.carried,job.inventory);
     CollectionPainted out{painter->End(),{},0.0};
     if(job.uiW>0&&job.uiH>0&&!out.pixels.empty()) {   // variant B: ready for the UI image, off the render thread
         out.ui=collection::uiimage::Convert(out.pixels,panelatlas::Collection.w,int(collection::panel::CanvasWidth),
@@ -2721,6 +2733,7 @@ bool SetupStatic(DXGI_FORMAT eyeFormat) {
     if(!noticePainter.Start())Say("Frame notices: background painter unavailable; quest and level-up cards stay hidden");
     if(!strainPainter.Start())Say("Frame guard strain: background painter unavailable; the light stays hidden");
     if(!settingsPainter.Start())Say("Frame VR settings: background painter unavailable; VR Settings and calibration cannot be shown");
+    if(!runePainter.Start())Say("Frame runewords: painter unavailable");
     if(!collectionPainter.Start())Say("Frame collection: background painter unavailable; the panel cannot be shown");
     using namespace panelatlas;
     std::vector<uint8_t> pixels(size_t(StaticWidth)*StaticHeight*4);
@@ -3343,7 +3356,7 @@ void MenuPointer(const menus::Pad& controls) {
     const auto runeNow=GetTickCount64();
     const bool insideRune=spatialReady&&pointerHit&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
         !journalMode&&!chatShown&&!collection::TabWanted()&&!gamestate::CursorItemHeld()&&
-        runeNow<runeUntil&&(runeBrowser.open||collectionImageReady)&&runeSource.session==gamestate::LocalPlayer()&&
+        runeNow<runeUntil&&(runeBrowser.open||runeReady)&&runeSource.session==gamestate::LocalPlayer()&&
         respecbutton::Hit(runeSpot,surface.width,surface.height,hit.u,hit.v);
     const float runeY=insideRune?1024.f*(.5f+((hit.v-.5f)*surface.height+runeSpot.y)/runeSpot.height):-1.f;
     if(!insideRune){
@@ -3998,6 +4011,20 @@ void MenuPointer(const menus::Pad& controls) {
         if(SendInput(1,&wheel,sizeof wheel)!=1)Say("Frame stats drag: scroll input refused");}
     const auto edges=panelMouse.Step(active,gamePointer,laserClick.Left()&&!scroll.consume,laserClick.Right());
     panelinput::ItemHover(active,gamePointer||parkOnTitle,panelMouse.down[0]||panelMouse.down[1]);
+    if(spatialMode&&!journalMode&&active&&gamePointer&&fieldX>=0&&fieldY>=0&&!runeOwns&&!collection::TabWanted()&&
+       !panelMouse.down[0]&&!panelMouse.down[1]&&!gamestate::CursorItemHeld()&&uiWidth>0&&
+       (gamestate::StashButtonsShown()||runeguide::inventoryOpen.load())){
+        const auto& reading=stashnav::Last();
+        static int tab=-1,page=0;
+        static uint64_t tabAt=0;
+        const int fresh=reading.tab.load();
+        if(fresh>=0&&runeNow-reading.at.load()<400){
+            tab=fresh;page=reading.page.load();tabAt=runeNow;
+        }
+        // fieldX/Y already account for the leather's cropped UI band.
+        const float scale=3840.f/float(uiWidth);
+        runeguide::Point({runeNow,fieldX*scale,fieldY*scale,runeNow-tabAt<650?tab:-1,page});
+    }else if(runeOwns||mouseDown||rightMouseDown||!spatialMode)runeguide::Point({});
     if(collectionLog.load()&&gamestate::StashButtonsShown()) {   // [dev] the stuck inventory tooltip (2026-11-28)
         static ULONGLONG hoverLogAt=0;const ULONGLONG nowLog=GetTickCount64();
         if(nowLog>=hoverLogAt) {
@@ -4436,7 +4463,7 @@ void RequestCollectionPaint(bool force=false) {
     collectionRequestAt=GetTickCount64();   // for the "reached the atlas N ms after the click" report
     collectionPaintRequest=collectionPainter.Submit({collection::TabLibrary(),collection::TabView(),
         noRoom?std::string("No room in your inventory\n")+answer.text:answer.text,answer.ranges,
-        collectionInUi.load()?collectionUiW:0,collectionInUi.load()?collectionUiH:0,collectionCarried,{},{},{},{},InventoryTipOf(inventoryAnswer)});
+        collectionInUi.load()?collectionUiW:0,collectionInUi.load()?collectionUiH:0,collectionCarried,InventoryTipOf(inventoryAnswer)});
     if(!collectionPaintRequest){
         static ULONGLONG reportAt=0;const auto now=GetTickCount64();
         if(now>=reportAt){Say("Frame collection: the background painter did not take the request");reportAt=now+5000;}
@@ -10504,9 +10531,20 @@ void EndPair() {
     XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};ei.displayTime=frameDisplayTime;ei.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     std::array<const XrCompositionLayerBaseHeader*,32> layers{};uint32_t count=0;
     // The shared panels' pictures uploaded this frame, all in one copy (panelatlas).
-    if(!collectionOpen&&collectionPaintRequest)TakeCollectionPicture();
+    if(!collection::TabWanted()&&runeRequest&&!runePending&&atlasUploads.size()<3){
+        RunePixels pixels;
+        if(runePainter.Take(runeRequest,pixels)){
+            runeRequest=0;
+            if(pixels.empty()||!UploadShared(panelatlas::Collection,pixels,&runePending)){
+                runeReady=false;
+                static uint64_t report=0;
+                if(GetTickCount64()>=report){Say("Frame runewords: paint or upload failed");report=GetTickCount64()+5000;}
+            }
+        }
+    }
     if(sharedDirty) {
         const bool flushed=FlushShared();
+        if(runePending){runePending=false;runeReady=flushed;}
         for(auto* p:{&interactionAtlasPending,&companionAtlasPending,&allyAtlasPending})if(*p) {
             *p=false;
             if(!flushed){if(p==&interactionAtlasPending)interactionPaintValid=false;else if(p==&companionAtlasPending)companionPaintValid=false;else allyPaintValid=false;}
@@ -10904,8 +10942,10 @@ void EndPair() {
     // clicks or its laser (bearstonem's review of #608, point 2).
     if(collection::TabWanted()&&!gamestate::StashButtonsShown()){collection::TabSetWanted(false);Say("Frame collection: no stash up - the page put away");}
     collectionOpen=collection::TabWanted();
-    // The guide borrows the Collection atlas only while that page is closed.
-    // Drop obsolete worker IDs on transitions so neither panel displays the other's image.
+    if(collectionOpen!=collectionWasOpen){
+        // Discard the outgoing owner before reusing its atlas pixels.
+        collectionPaintRequest=0;collectionImageReady=false;
+    }
     static runeguide::Snapshot requestedGuide;
     const bool groundGuide=headSpace&&!spatialMode&&!panelMode&&!blackMenu&&inWorld&&inWorld()&&
         !interactionOutput.wheel&&!bodyCalibration.Active()&&!campfirePointer.load()&&!gamestate::MenuOpen();
@@ -10936,20 +10976,20 @@ void EndPair() {
             runeSpot.y=y;runeSpot.width=width;runeSpot.height=width*.8f;
             guide.interactive=true;
             runeSource=guide;
-            runeUntil=guide.evaluation.name.empty()?runeTime+450:0;
+            runeUntil=guide.evaluation.name.empty()?runeTime+650:0;
         }else if(menuGuide&&runeTime<runeUntil)guide=runeSource;
     }
     const auto browser=browsing?runeBrowser:runeguide::Browser{};
     if(collectionOpen!=collectionWasOpen||browser.open!=requestedBrowser.open||
        guide.session!=requestedGuide.session||guide.target!=requestedGuide.target||guide.Preview()!=requestedGuide.Preview()){
-        collectionPaintRequest=0;
-        collectionImageReady=false;
+        runeRequest=0;
+        runeReady=false;
         requestedGuide=guide;requestedBrowser=browser;
     }
     if(browsing||guide.Preview()){
-        if((!collectionImageReady||browser!=requestedBrowser||guide!=requestedGuide)&&
-           !collectionPaintRequest&&!collectionAtlasPending){
-            CollectionPaintJob job{};
+        if((!runeReady||browser!=requestedBrowser||guide!=requestedGuide)&&
+           !runeRequest&&!runePending){
+            RuneJob job{};
             if(browsing){
                 job.runeBook=runeBook;job.browser=browser;
             }else{
@@ -10959,8 +10999,8 @@ void EndPair() {
                 job.recipes=recipes;
             }
             job.runes=guide;
-            collectionPaintRequest=collectionPainter.Submit(std::move(job));
-            if(collectionPaintRequest){requestedGuide=guide;requestedBrowser=browser;}
+            runeRequest=runePainter.Submit(std::move(job));
+            if(runeRequest){requestedGuide=guide;requestedBrowser=browser;}
         }
     }
     collectionView=collection::TabView();
@@ -11019,7 +11059,7 @@ void EndPair() {
         Say(collectionOnScreen?"Frame collection: the panel is on screen (its quad is submitted)":"Frame collection: the panel is off screen");
         collectionWasOnScreen=collectionOnScreen;
     }
-    if(guide.Preview()&&collectionImageReady&&!collectionAtlasPending&&count<contentLimit) {
+    if(guide.Preview()&&runeReady&&!runePending&&count<contentLimit) {
         if(groundGuide) {
             motionQuad(collectionPanel,XrPose({{.36f,.04f,-.89f},math::Yaw(-.38f)}),
                        .53f,.424f,Rect(panelatlas::Collection),sharedChain);
@@ -11030,6 +11070,17 @@ void EndPair() {
             const auto offset=math::Rotate(q,{runeSpot.x,runeSpot.y,.012f});
             motionQuad(collectionPanel,XrPose({V(pose.position)+offset,q}),runeSpot.width,runeSpot.height,
                        Rect(panelatlas::Collection),sharedChain);
+        }
+    }
+    if(guide.Preview()){
+        static uint64_t reportAt=0;
+        if(runeTime>=reportAt){
+            reportAt=runeTime+3000;
+            char line[192];
+            std::snprintf(line,sizeof line,"Frame runewords: %s target=%llx counts=%d paint=%llu ready=%d quad=%d layers=%u/%u",
+                groundGuide?"ground":"menu",(unsigned long long)guide.target,int(guide.known),
+                (unsigned long long)runeRequest,int(runeReady),int(collectionPanel.subImage.swapchain!=XR_NULL_HANDLE),count,contentLimit);
+            Say(line);
         }
     }
     if(collectionOnScreen){
@@ -12034,7 +12085,11 @@ void Shutdown(bool preserveResolution) {
     if(!preserveResolution)resolution::Restore();
     windowFocus.Cancel();
 
-    EndPair();ClearInput();allyPainter.Stop();interactionPainter.Stop();bloodPainter.Stop();arcanePainter.Stop();glyphPainter.Stop();strainPainter.Stop();noticePainter.Stop();settingsPainter.Stop();turnCompiler.Stop();bodyStepper.Stop();bodyNow={};interaction::icons::Shutdown();
+    EndPair();ClearInput();
+    runePainter.Stop();runeRequest=0;runeReady=runePending=false;
+    runeSource={};runeUntil=0;runeBrowser={};runeBook.reset();
+    runeguide::Point({});runeguide::browsing.store(false);
+    allyPainter.Stop();interactionPainter.Stop();bloodPainter.Stop();arcanePainter.Stop();glyphPainter.Stop();strainPainter.Stop();noticePainter.Stop();settingsPainter.Stop();turnCompiler.Stop();bodyStepper.Stop();bodyNow={};interaction::icons::Shutdown();
 
     // Completion is mandatory before destroying our commands/resources, even
     // when ordinary frame submission uses queue ordering without a CPU wait.

@@ -1231,6 +1231,10 @@ std::array<int,5> SocketLimits(uint32_t code) {
     for(int j:{0,2,4})limits[j]=std::clamp(limits[j],0,std::min(6,cap->second));
     return limits;
 }
+bool CoversCell(const D2RL::Items::ItemInfo& item,int x,int y){
+    const auto [w,h]=SizeOf(item.code);
+    return x>=item.x&&x<item.x+w&&y>=item.y&&y<item.y+h;
+}
 std::wstring ItemTablesPath(){ReadSizes();return g_itemTables.wstring();}
 std::vector<uint32_t> BaseCodes() {
     ReadSizes();
