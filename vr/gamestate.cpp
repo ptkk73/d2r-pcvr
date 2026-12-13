@@ -65,6 +65,7 @@
 #include "logging.h"
 #include "panel_input.h"
 #include "rune_guide.h"
+#include "collection_store.h"
 #include "loot_beams.h"
 #include "render_resolution.h"
 #include "active_effects.h"
@@ -766,6 +767,36 @@ Inventory::IterationAction __cdecl CountRunes(const PluginContext*,const Items::
     }
     return Inventory::IterationAction::Continue;
 }
+// The SDK exposes the combined Items row by class ID. Locate its code
+// column using known rows, then verify the reverse lookup before using it.
+std::string GuideBaseTypes(uint32_t id) {
+    using namespace DataTables;
+    if(!g_tables->getRow)return {};
+    RowView row{};row.structSize=RowViewSize;
+    if(g_tables->getRow(g_ctx,g_bank,TableId::Items,id,&row)!=DataTables::Result::Success||!row.row)return {};
+    static uint64_t revision=0;
+    static auto bank=g_bank;
+    static int offset=-1;
+    if(offset<0||revision!=row.revision||bank!=g_bank){
+        revision=row.revision;bank=g_bank;offset=-1;
+        uint32_t size=0;
+        const auto* probe=ItemRow(Four("r01 "),&size);
+        if(!probe)return {};
+        for(uint32_t i=0;i+4<=size;++i){
+            if(memcmp(probe+i,"r01 ",4))continue;
+            uint32_t otherSize=0;
+            const auto* other=ItemRow(Four("r02 "),&otherSize);
+            if(other&&i+4<=otherSize&&!memcmp(other+i,"r02 ",4)){offset=int(i);break;}
+        }
+    }
+    if(offset<0||uint32_t(offset)+4>row.rowSize)return {};
+    uint32_t code=0;
+    memcpy(&code,static_cast<const uint8_t*>(row.row)+offset,4);
+    RowView check{};check.structSize=RowViewSize;
+    if(g_tables->findRowByCode(g_ctx,g_bank,TableId::Items,code,&check)!=DataTables::Result::Success||
+       check.rowIndex!=id)return {};
+    return framevr::collection::ItemTypeChain(code);
+}
 void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     namespace guide=framevr::runeguide;
     static PlayerHandle session=InvalidPlayerHandle;
@@ -775,9 +806,11 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     if(player!=session) {
         session=player;classes={};stock={};next=0;guide::Publish({});
     }
-    const auto id=guide::Hover(now,!g_menu.load());
+    const auto target=guide::Hover(now,!g_menu.load());
+    const auto id=uint32_t(target);
+    const int sockets=int(target>>32);
     const bool browsing=guide::browsing.load();
-    if((!id&&!browsing)||player==InvalidPlayerHandle||!g_inventory||!g_tables||!g_tables->findRowByCode||!g_inventory->forEachInventoryItem)return;
+    if((!target&&!browsing)||player==InvalidPlayerHandle||!g_inventory||!g_tables||!g_tables->findRowByCode||!g_inventory->forEachInventoryItem)return;
     if(!classes[1]) {
         for(int i=1;i<=33;++i) {
             DataTables::RowView row{};row.structSize=DataTables::RowViewSize;
@@ -787,10 +820,12 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         }
     }
     const auto found=std::find(classes.begin()+1,classes.end(),id);
-    if(found==classes.end()&&!browsing)return;
+    if(!sockets&&found==classes.end()&&!browsing)return;
+    if(sockets&&(stock.itemClass!=id||stock.types.empty()))stock.types=GuideBaseTypes(id);
+    if(!sockets)stock.types.clear();
     if(now>=next) {
         next=now+500;
-        stock={};stock.session=player;
+        stock.counts={};stock.session=player;
         Inventory::ItemFilter filter{};filter.structSize=Inventory::ItemFilterSize;
         using C=Items::ItemContainer;
         stock.known=true;
@@ -800,7 +835,8 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
                 stock.known=false;
         }
     }
-    stock.itemClass=id;stock.rune=!id||found==classes.end()?0:int(found-classes.begin());
+    stock.itemClass=id;stock.sockets=sockets;
+    stock.rune=sockets||!id||found==classes.end()?0:int(found-classes.begin());
     guide::Publish(stock);
 }
 #endif

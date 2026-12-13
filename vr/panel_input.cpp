@@ -8,6 +8,7 @@
 #include "panel_input.h"
 #include "memory.h"
 #include "rune_guide.h"
+#include "rune_target.h"
 #include "panel_input_mode.h"
 #include "render_resolution.h"
 #include "sigscan.h"
@@ -177,7 +178,7 @@ void OnItemTooltip(uintptr_t widget,uintptr_t item) {
     if(item&&under) {
         uint32_t unit[3]{};
         if(framevr::ReadMemory(unit,reinterpret_cast<const void*>(item),sizeof unit)&&unit[0]==4) {
-            framevr::runeguide::hoveredClass.store(unit[1]);
+            framevr::runeguide::hoveredTarget.store(framevr::runeguide::Target(item,unit[1]));
             framevr::runeguide::hoveredAt.store(now);
         }
     }

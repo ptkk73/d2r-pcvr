@@ -10927,7 +10927,7 @@ void EndPair() {
         collectionImageReady=false;
         requestedGuide=guide;requestedBrowser=browser;
     }
-    if(browsing||guide.rune){
+    if(browsing||guide.Preview()){
         if((!collectionImageReady||browser!=requestedBrowser||guide!=requestedGuide)&&
            !collectionPaintRequest&&!collectionAtlasPending){
             CollectionPaintJob job{};
@@ -11006,7 +11006,7 @@ void EndPair() {
         const auto p=V(pose.position)+math::Rotate(q,{spot.x,spot.y,.006f});
         motionQuad(collectionPanel,XrPose({p,q}),spot.width,spot.height,Rect(panelatlas::Collection),sharedChain);
     }
-    if(guide.rune&&collectionImageReady&&!collectionAtlasPending&&count<contentLimit) {
+    if(guide.Preview()&&collectionImageReady&&!collectionAtlasPending&&count<contentLimit) {
         if(groundGuide) {
             motionQuad(collectionPanel,XrPose({{.36f,.04f,-.89f},math::Yaw(-.38f)}),
                        .53f,.424f,Rect(panelatlas::Collection),sharedChain);

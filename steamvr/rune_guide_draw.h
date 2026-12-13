@@ -90,6 +90,7 @@ inline Book BuildBook(const collection::Library& library) {
 
 struct Recipe {
     std::string name,order,bases;
+    std::string accepted{};
     std::array<int,34> need{};
     std::vector<int> sockets{};
 };
@@ -118,7 +119,10 @@ inline Recipes Catalog(const collection::Library& library) {
         if(same==words.end())words.push_back(std::move(word));
         else if(same->bases!=word.bases)same->bases+=" "+word.bases;
     }
-    for(auto& word:words)word.bases=collection::TypeNames(word.bases);
+    for(auto& word:words){
+        word.accepted=word.bases;
+        word.bases=collection::TypeNames(word.accepted);
+    }
     return words;
 }
 inline void Order(settings::draw::Painter& p,std::string_view names,const std::vector<int>& sockets,
@@ -243,7 +247,10 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
     std::vector<Row> rows;
     int complete=0;
     for(const auto& word:words) {
-        if(!word.need[stock.rune])continue;
+        if(stock.sockets){
+            if(int(word.sockets.size())!=stock.sockets||
+               !collection::RunewordFits(word.accepted,stock.types))continue;
+        }else if(!word.need[stock.rune])continue;
         bool ready=stock.known;
         for(int i=1;i<=33;++i)if(stock.counts[i]<word.need[i])ready=false;
         rows.push_back({&word,ready});
@@ -252,10 +259,12 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
     std::sort(rows.begin(),rows.end(),[](const Row& a,const Row& b){
         return a.ready!=b.ready?a.ready:a.word->name<b.word->name;
     });
-    const auto rune=collection::RuneNames(std::string("r")+(stock.rune<10?"0":"")+std::to_string(stock.rune));
+    const auto title=stock.sockets?
+        std::to_string(stock.sockets)+" sockets   /   "+collection::TypeNames(stock.types.substr(0,stock.types.find(' '))):
+        collection::RuneNames(std::string("r")+(stock.rune<10?"0":"")+std::to_string(stock.rune));
     p.Fill({0,0,1280,1024},Color::Gold);
     p.Stone({4,4,1272,1016},Color::StashStone,.28f);
-    p.TextFit(rune+"  /  Runewords",TextStyle::Title,{32,16,810,60},Color::Gold);
+    p.TextFit(title+"  /  Runewords",TextStyle::Title,{32,16,810,60},Color::Gold);
     const auto total=std::to_string(rows.size());
     p.TextFit(stock.known?std::to_string(complete)+" of "+total+" complete":total+" recipes",
               TextStyle::Strong,{840,16,406,60},Color::Text,Align::Trailing);
@@ -263,7 +272,7 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
               TextStyle::Value,{32,77,1210,42},stock.known?Color::Text:Color::Warn);
     p.Line(24,128,1256,128,Color::Gold,2);
     if(rows.empty()) {
-        p.TextFit(words.empty()?"Runeword catalog unavailable":"No recipes use this rune",
+        p.TextFit(words.empty()?"Runeword catalog unavailable":stock.sockets?"No runewords fit this base and socket count":"No recipes use this rune",
                   TextStyle::Label,{32,160,1216,64},Color::Text);
         return;
     }
