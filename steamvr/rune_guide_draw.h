@@ -503,7 +503,7 @@ inline void PaintPotential(settings::draw::Painter& p,const Recipes& words,const
     const std::string quality=stock.quality==3?"Superior":cube?"Normal":"Low quality";
     p.Fill({0,0,1280,1024},Color::Gold);
     p.Stone({4,4,1272,1016},Color::StashStone,.28f);
-    p.TextFit(category+(stock.interactive?"  /  Hover title for recipes":"  /  Socket potential"),TextStyle::Title,{32,12,840,58},Color::Gold);
+    p.TextFit(category+(stock.interactive?"  /  Title: all runewords":"  /  Socket potential"),TextStyle::Title,{32,12,840,58},Color::Gold);
     p.TextFit(quality+(stock.itemLevel?"   /   ilvl "+std::to_string(stock.itemLevel):""),
               TextStyle::Value,{876,12,370,58},Color::Text,Align::Trailing);
     const auto larzuk=stock.maximum?std::to_string(maximum)+(maximum==1?" socket":" sockets"):
@@ -624,7 +624,27 @@ inline void PaintRolls(settings::draw::Painter& p,const Evaluation& result){
               {32,934,1216,70},Color::Quiet,Align::Center);
 }
 
+// The tag a hovered rune, base or runeword shows before anything opens: a
+// small stone plate in the stash's own gold, read at a glance from the item.
+inline void PaintHint(settings::draw::Painter& p,const Snapshot& stock){
+    using namespace settings::draw;
+    const auto type=collection::TypeNames(stock.types.substr(0,stock.types.find(' ')));
+    const std::string name=!stock.evaluation.name.empty()?stock.evaluation.name:
+        stock.rune?RuneLabel(stock.rune):stock.sockets?std::to_string(stock.sockets)+" sockets":type;
+    const char* what=!stock.evaluation.name.empty()?"Runeword rolls":stock.rune?"Runewords with this rune":
+        stock.quality?"Socket potential":"Runewords for this base";
+    p.Fill({0,0,1280,1024},Color::Gold);
+    p.Stone({10,10,1260,1004},Color::StashStone,.28f);
+    p.Fill({40,40,1200,944},Color::StashNiche,.55f);
+    p.TextRgb(name,TextStyle::Title,170,{60,90,1160,260},Rgb(Color::Gold),Align::Center);
+    p.Line(140,380,1140,380,Color::Gold,4);
+    p.TextRgb(what,TextStyle::Label,96,{60,420,1160,200},Rgb(Color::Text),Align::Center);
+    p.TextRgb(stock.ground?"Pick it up to open the guide":"Pull trigger here to open",
+              TextStyle::Strong,104,{60,690,1160,220},Rgb(stock.ground?Color::Quiet:Color::Warn),Align::Center);
+}
+
 inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock) {
+    if(stock.hint){PaintHint(p,stock);return;}
     if(!stock.evaluation.name.empty()){PaintRolls(p,stock.evaluation);return;}
     if(stock.quality){PaintPotential(p,words,stock);return;}
     using namespace settings::draw;
@@ -648,7 +668,7 @@ inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot
         collection::RuneNames(std::string("r")+(stock.rune<10?"0":"")+std::to_string(stock.rune));
     p.Fill({0,0,1280,1024},Color::Gold);
     p.Stone({4,4,1272,1016},Color::StashStone,.28f);
-    p.TextFit(title+(stock.interactive?"  /  Hover title for details":"  /  Runewords"),TextStyle::Title,{32,16,810,60},Color::Gold);
+    p.TextFit(title+(stock.interactive?"  /  Title: all runewords":"  /  Runewords"),TextStyle::Title,{32,16,810,60},Color::Gold);
     const auto total=std::to_string(rows.size());
     p.TextFit(stock.known?std::to_string(complete)+" of "+total+" complete":total+" recipes",
               TextStyle::Strong,{840,16,406,60},Color::Text,Align::Trailing);

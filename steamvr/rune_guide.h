@@ -104,6 +104,9 @@ struct Snapshot {
     int rune=0,sockets=0;
     std::string types;
     bool interactive=false;
+    // hint: only the small tag beside the item; the guide opens on a trigger
+    // pull on it. ground: a floor item, which opens nothing until picked up.
+    bool hint=false,ground=false;
     bool Preview()const{return rune||!types.empty()||!evaluation.name.empty();}
     std::array<int,34> counts{};
     std::array<int,35> gems{};
