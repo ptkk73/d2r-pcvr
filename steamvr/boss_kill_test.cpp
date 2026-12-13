@@ -55,6 +55,17 @@ int main() {
         const auto h=PoolCentre(100,200,10,4);
         Check(Near(h.x,100+10*coordinates::GroundShear)&&Near(h.y,10+PoolUpM*4),"on raised ground: sheared as the renderer does");
     }
+    {   // The shockwave: spreads out from the boss, fades, and is over well inside the moment.
+        Check(ShockAt(-.01f).light==0&&ShockAt(ShockS).light==0&&ShockAt(NAN).light==0,"only after the blow, briefly");
+        Check(ShockS<EndS*.5f,"over well before the moment ends");
+        float was=-1;
+        for(float t=0;t<ShockS;t+=.01f){const auto w=ShockAt(t);Check(w.radiusM>was,"always spreading outward");was=w.radiusM;
+            Check(w.light<=ShockLight&&w.bend<=ShockBend&&w.widthM>=ShockWidthM&&w.widthM<=ShockWidthToM,"within its limits");}
+        Check(Near(ShockAt(0).radiusM,ShockFromM)&&ShockAt(ShockS*.99f).radiusM>ShockToM*.95f,"from the body out to its reach");
+        Check(ShockAt(0).light==0&&ShockAt(.05f).light>ShockAt(.4f).light,"no flash at the start, then fading");
+        Check(ShockAt(.1f).bend>ShockAt(.4f).bend&&ShockBend<=.02f,"the bend is faint and fades");
+        Check(RumbleMs>0&&RumbleMs<=300&&RumbleStrength<=1,"one short heavy rumble");
+    }
     {   // One moment per boss.
         Moments m;
         Check(m.Start(7,1000),"the first");

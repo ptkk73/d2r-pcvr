@@ -86,6 +86,31 @@ inline bool EyeUv(math::Vec eyeAt,math::Quat eyeTurn,math::Fov fov,math::Vec wor
     return std::isfinite(u)&&std::isfinite(v);
 }
 
+// The shockwave at the blow (TurnWarp::Shock): a ring of light spreading from
+// the boss's body over ShockS, fast at first and slowing, fading as it goes,
+// the picture bent a little across its crest. Faint and quick: nothing in the
+// view moves for long, and the camera never does.
+constexpr float ShockS=.55f;                  // the whole wave
+constexpr float ShockFromM=.4f,ShockToM=7.f;  // its radius round the boss, first and last
+constexpr float ShockWidthM=.35f,ShockWidthToM=.9f;   // its half width, first and last
+constexpr float ShockLight=.6f;               // the ring's light at its brightest (added to the picture)
+constexpr float ShockBend=.012f;              // the bend at its crest at first (view tangent: about 0.7 degrees)
+constexpr float ShockTint[3]={1.f,.9f,.72f};  // a warm white
+constexpr float RumbleStrength=1.f;           // one heavy rumble in both hands at the blow
+constexpr int RumbleMs=220;
+constexpr float RumbleHz=50;                  // a low thud where the controller honours frequency
+struct Wave {float radiusM=0,widthM=0,light=0,bend=0;};
+inline Wave ShockAt(float seconds) {
+    Wave w;
+    if(!std::isfinite(seconds)||seconds<0||seconds>=ShockS)return w;
+    const float u=seconds/ShockS,out=1-(1-u)*(1-u)*(1-u),fade=(1-u)*(1-u);
+    w.radiusM=ShockFromM+(ShockToM-ShockFromM)*out;
+    w.widthM=ShockWidthM+(ShockWidthToM-ShockWidthM)*out;
+    w.light=ShockLight*Smooth(seconds/.05f)*fade;   // a 50 ms rise: no flash
+    w.bend=ShockBend*fade;
+    return w;
+}
+
 // One moment per boss: its death is seen once (mode Death), but a hosted
 // game's client copy or a replayed mode must never start a second.
 class Moments {

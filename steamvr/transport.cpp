@@ -6504,8 +6504,12 @@ void Input() {
             if(boss.ok&&boss.serial!=bossBeatsQueued) {
                 bossBeatsQueued=boss.serial;
                 const float volume=(heart.volume>0?heart.volume:2.f)*combat::GameVolume();
-                auto beats=source&&now>=boss.at&&now-boss.at<300?bosskill::Beats(*source,volume):std::vector<int16_t>{};
+                const bool fresh=now>=boss.at&&now-boss.at<300;
+                auto beats=source&&fresh?bosskill::Beats(*source,volume):std::vector<int16_t>{};
                 if(!beats.empty()&&!bossStream.Queue(source->rate,source->channels,std::move(beats)))Say("Frame boss kill: the heartbeats did not play");
+                // and one heavy rumble in both hands with the shockwave (VR Settings' Alerts strength)
+                if(fresh)for(int h=0;h<2;++h)
+                    MotionPulse(h,haptics::Category::Alert,bosskill::RumbleStrength,XrDuration(bosskill::RumbleMs)*1000000,bosskill::RumbleHz);
             }
         }
         const auto& vitals=interactionInput.snapshot;
@@ -8785,6 +8789,25 @@ bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,
     b[1].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_SOURCE;b[1].Transition.StateAfter=D3D12_RESOURCE_STATE_RENDER_TARGET;
     list->ResourceBarrier(2,b);
     const bool drawn=bossWarp.Look(device.Get(),list,copy.Get(),target,k,(eye&1)*2+int(frameSerial&1));
+    // The shockwave over the drained picture: a ring of light spreading from the boss, the picture
+    // bent a little across it (bosskill::ShockAt). The drained picture is copied again to be read.
+    const auto wave=bosskill::ShockAt(float(now-m.at)*.001f);
+    if(drawn&&k[2]>0&&wave.light+wave.bend>0&&bossWarp.ShockReady()) {
+        std::array<float,TurnWarp::ShockConstants> q{};
+        q[0]=k[4];q[1]=k[5];q[2]=wave.radiusM*upm/depth;q[3]=wave.widthM*upm/depth;
+        q[4]=k[8];q[5]=k[9];q[6]=wave.light;q[7]=wave.bend;
+        q[8]=bosskill::ShockTint[0];q[9]=bosskill::ShockTint[1];q[10]=bosskill::ShockTint[2];
+        D3D12_RESOURCE_BARRIER again[2]{b[0],b[1]};
+        again[0].Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;again[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
+        again[1].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;again[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+        list->ResourceBarrier(2,again);
+        list->CopyResource(copy.Get(),target);
+        for(auto& x:again)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
+        list->ResourceBarrier(2,again);
+        static bool shockTold=false;
+        if(bossWarp.Shock(device.Get(),list,copy.Get(),target,q,(eye&1)*2+int(frameSerial&1))&&!shockTold)
+            {shockTold=true;Say("Frame boss kill: the shockwave drawn over each eye (first frame)");}
+    }
     if(state!=D3D12_RESOURCE_STATE_RENDER_TARGET) {
         b[1].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;b[1].Transition.StateAfter=state;
         list->ResourceBarrier(1,&b[1]);
