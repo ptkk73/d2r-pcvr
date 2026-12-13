@@ -273,11 +273,26 @@ inline std::string Progress(const Page& word,const Snapshot& stock,int missing){
     const auto made=Plan(word.sockets,stock).made;
     if(made==missing)return "Cube ready";
     if(made)return std::to_string(made)+" can cube";
-    if(missing==1){
+    if(missing<=2){
+        // Name what is short, the way a D2 recipe card would: Missing Ber + Jah.
         auto left=stock.counts;
-        for(int n:word.sockets)if(--left[n]<0)return "Missing "+RuneLabel(n);
+        std::string names;
+        for(int n:word.sockets)if(--left[n]<0)names+=(names.empty()?"":" + ")+RuneLabel(n);
+        return "Missing "+names;
     }
     return std::to_string(missing)+" missing";
+}
+// A catalog line whose value is rolled when the word is made: "+(25-35)%",
+// "(-15 to -10)". Fixed lines and "(0 per Level)" never match.
+inline bool Varies(std::string_view line){
+    for(auto i=line.find('(');i!=line.npos;i=line.find('(',i+1)){
+        auto j=i+1;
+        if(j<line.size()&&(line[j]=='-'||line[j]=='+'))++j;
+        if(j>=line.size()||line[j]<'0'||line[j]>'9')continue;
+        const auto k=line.find_first_not_of("0123456789.",j);
+        if(k!=line.npos&&(line[k]=='-'||line.substr(k,4)==" to "))return true;
+    }
+    return false;
 }
 
 // The same layout drives laser hit testing and the background painter.
@@ -429,16 +444,20 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
         painter->TextFit(Progress(word,stock,missing[state.entry]),TextStyle::Strong,
             {930,194,314,52},Status(missing[state.entry],cube[state.entry]),Align::Trailing);
         float at=250,step=std::min(48.f,560.f/std::max(1,int(word.stats.size()+word.bonuses.size())));
-        auto section=[&](const char* title,const std::vector<std::string>& lines,Color color){
+        auto section=[&](const char* title,const std::vector<std::string>& lines,Color color,bool rolls){
             painter->TextFit(title,TextStyle::Strong,{36,at,1208,48},Color::Gold);
+            // Rolled bonuses read in unique gold against the fixed magic blue, so
+            // the lines worth rerolling for stand out without another panel.
+            if(rolls&&std::any_of(lines.begin(),lines.end(),[](const std::string& l){return Varies(l);}))
+                painter->TextFit("Gold   =   rolled when made",TextStyle::Small,{644,at,600,48},Color::Quiet,Align::Trailing);
             at+=48;
             for(const auto& line:lines){
-                painter->TextFit(line,TextStyle::Value,{46,at,1188,step},color);
+                painter->TextFit(line,TextStyle::Value,{46,at,1188,step},rolls&&Varies(line)?Color::GoldHi:color);
                 at+=step;
             }
         };
-        section("Runeword bonuses",word.stats,Color::Magic);
-        section("Additional socket bonuses",word.bonuses,Color::Text);
+        section("Runeword bonuses",word.stats,Color::Magic,true);
+        section("Additional socket bonuses",word.bonuses,Color::Text,false);
         return;
     }
     if(rows.empty()&&painter)painter->TextFit(book.empty()?"Runeword catalog unavailable":
