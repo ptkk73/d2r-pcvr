@@ -94,9 +94,14 @@ constexpr int StaticBelow=[]{
 }();
 // At the bottom: the Mercenary page's stance plaque (merc_stance_button.h), one row per stance,
 // plain then lit beside it. 384 x 96: four times its height wide, for the name over what it does.
-constexpr int MercStanceWidth=384,MercStanceHeight=96,MercStancePictures=10;
+constexpr int MercStanceWidth=384,MercStanceHeight=96,MercStancePictures=12;
 constexpr Region MercStance(int i){return {(i%2)*(MercStanceWidth+Gap),StaticBelow+Gap+(i/2)*(MercStanceHeight+Gap),MercStanceWidth,MercStanceHeight};}
-constexpr int StaticWidth=1536,StaticHeight=MercStance(MercStancePictures-1).y+MercStanceHeight;
+// Under those its open menu (every stance at once, merc_stance_button.h), and beside it the menu's two
+// markers (the stance in use, the row under the laser).
+constexpr int MercMenuWidth=1024,MercMenuHeight=768,MercMarkerSize=64;
+constexpr Region MercMenu{0,MercStance(MercStancePictures-1).y+MercStanceHeight+Gap,MercMenuWidth,MercMenuHeight};
+constexpr Region MercMarker(int i){return {MercMenu.x+MercMenu.w+Gap,MercMenu.y+i*(MercMarkerSize+Gap),MercMarkerSize,MercMarkerSize};}
+constexpr int StaticWidth=1536,StaticHeight=MercMenu.y+MercMenu.h;
 // Right of the pointer, above the compass: the floating map's grab hint (grab_hint.h), its sign's frames, the glow
 // reaching out and the border's strips, so the hint needs no swapchain of its own.
 constexpr Region GrabHint{Pointer.x+Pointer.w+Gap,0,grabhint::AtlasWidth,grabhint::AtlasHeight};

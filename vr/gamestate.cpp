@@ -1580,7 +1580,7 @@ bool CursorItemHeld(){return g_cursorItem.load()&&GetTickCount64()-g_cursorItemA
 uint64_t CursorItemReadAt(){return g_cursorItemAt.load();}
 #ifdef D2RVR_NATIVE_OPENXR
 bool RespecButtonShown(){return g_respecButton.load()&&respec::Available();}
-bool MercStanceButtonShown(){return g_mercStanceButton.load()&&::companionai::IsEnabled();}   // the stance builds on Smarter mercenary
+bool MercStanceButtonShown(){return g_mercStanceButton.load()&&::companionai::IsEnabled();}   // shown while Mercenary control (companion_ai) is on
 #else
 bool MercStanceButtonShown(){return false;}   // the mercenary AI is in the native OpenXR build only
 bool RespecButtonShown(){return false;}   // the reset engine is in the native OpenXR build only

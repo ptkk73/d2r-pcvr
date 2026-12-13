@@ -61,7 +61,7 @@ static const GoldenRow Golden[]={
     {"gameplay.shield_roll_deg",View::Shield,1,content::RowKind::Slider,"Shield roll",0,0},
     {"gameplay.offline_players",View::Monsters,0,content::RowKind::Stepper,"Offline difficulty",0,2},
     {"gameplay.enemy_sight_pct",View::Monsters,0,content::RowKind::Slider,"Monster sight range",0,0},
-    {"gameplay.companion_ai",View::Monsters,1,content::RowKind::Toggle,"Smarter mercenary",0,0},
+    {"gameplay.companion_ai",View::Monsters,1,content::RowKind::Toggle,"Mercenary control",0,0},
     {"gameplay.companion_tactical_commands",View::Monsters,1,content::RowKind::Toggle,"Tactical commands",0,0},
     {"gameplay.merc_potion_assist",View::Monsters,1,content::RowKind::Toggle,"Merc potion throw autoaim",0,0},   // #424
     {"gameplay.summon_range_multiplier",View::Monsters,2,content::RowKind::Slider,"Summon range",0,0},   // #426
@@ -303,7 +303,7 @@ int main(int argc,char** argv){
         Check(besideOf(LeatherMenu)==MenuDistance,"Hold menu beside Menu distance");
         Check(besideOf(FogDistance)==Fog,"Fog distance beside Distance fog");
         Check(besideOf(CeilingTorches)==Ceiling,"Dungeon torchlight beside Dungeon ceilings");
-        Check(besideOf(CompanionTactical)==CompanionAi,"Commands beside Smarter mercenary");
+        Check(besideOf(CompanionTactical)==CompanionAi,"Commands beside Mercenary control");
         Check(besideOf(LootPick)==LootLabelSize,"Loot pick beside Loot name size");
         Check(besideOf(BowBash)==WeaponHeft,"Bow bash beside Weapon heft (#443: the Combat page's 8th row holds both)");
         Check(besideOf(HeldCollisions)==MeleeReach,"Weapons collide beside Melee reach (the Combat page is full)");

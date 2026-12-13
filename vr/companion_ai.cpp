@@ -68,7 +68,7 @@ std::atomic<unsigned> g_tacticalMoveEvents{0};
 std::atomic<unsigned> g_peelEvents{0};
 std::atomic<bool> g_peelEnabled{true};
 // Merc stance ([gameplay] companion_stance) and Aggressive's current quarry (0 none).
-std::atomic<uint8_t> g_stance{uint8_t(framevr::companionai::MercStance::Balanced)};
+std::atomic<uint8_t> g_stance{uint8_t(framevr::companionai::MercStance::Default)};
 std::atomic<uint32_t> g_stanceSeekTargetId{0};
 std::atomic<unsigned> g_stanceRegroupEvents{0};
 
@@ -1329,13 +1329,22 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
     const framevr::companionai::Vec2 plyrPos{ px, py };
     const auto arch = framevr::companionai::GetHirelingArchetype(uint16_t(classId));
 
+    // The merc stance: under Default the mod's own AI stays out (no retreat, no unstuck move, no stepping
+    // in, no stance); your gesture commands below still run.
+    const auto stance = framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed));
+    const bool automatic = framevr::companionai::StanceAutomatic(stance);
+    if (!automatic) {
+        if (g_retreatController.IsInRetreat()) g_retreatController.Reset();
+        g_watchdogResetRequested.store(true, std::memory_order_relaxed);
+    }
+
     // 3. Tactical retreat state & distress cue
     const bool wasInRetreat = g_retreatController.IsInRetreat();
     const bool potionHealed = g_potionReceived.exchange(false, std::memory_order_relaxed);
-    if (potionHealed) {
+    if (potionHealed && automatic) {
         g_retreatController.OnPotionConsumed();
     }
-    const bool playDistressCue = g_retreatController.Update(health, maxHealth, nowMs, potionHealed);
+    const bool playDistressCue = automatic && g_retreatController.Update(health, maxHealth, nowMs, potionHealed);
     const bool inRetreat = g_retreatController.IsInRetreat();
     g_inRetreatState.store(inRetreat, std::memory_order_relaxed);
     const bool enteredRetreat = !wasInRetreat && inRetreat;
@@ -1430,7 +1439,7 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
         isOrderActiveForWatchdog = g_tacticalOrderController.IsActive();
         ReleaseSRWLockShared(&g_tacticalLock);
     }
-    if (!isOrderActiveForWatchdog && g_watchdog.Update(animMode, compPos, plyrPos, nowMs, inRetreat)) {
+    if (automatic && !isOrderActiveForWatchdog && g_watchdog.Update(animMode, compPos, plyrPos, nowMs, inRetreat)) {
         const float fx = g_cachedForwardX.load();
         const float fy = g_cachedForwardY.load();
         const auto targetPos = inRetreat
@@ -1896,7 +1905,6 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
     // 6. Active Bodyguard Instinct ("Peeling" & Blind-Spot Defense)
     // Routes companion combat target acquisition via TryOverrideCombatTarget (0x48fe20)
     // and dispatches server locomotion toward interceptPos when stationary/out of range.
-    const auto stance = framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed));
     if (!inRetreat && !isTacticalActive && g_peelEnabled.load() && framevr::companionai::StancePeels(stance)) {
         const float fx = g_cachedForwardX.load();
         const float fy = g_cachedForwardY.load();
@@ -1961,7 +1969,7 @@ void __cdecl CompanionGameThreadTick(const PluginContext*, void*) noexcept {
     // Each act's hireling plays the stance its own way (MercRole): ranged ones shoot from behind, the
     // Act 2 mercenary keeps its aura on you.
     const auto role = framevr::companionai::MercRoleFor(classId);
-    static framevr::companionai::MercStance s_loggedStance = framevr::companionai::MercStance::Balanced;
+    static framevr::companionai::MercStance s_loggedStance = framevr::companionai::MercStance::Default;
     static framevr::companionai::MercRole s_loggedRole = framevr::companionai::MercRole::Melee;
     if (stance != s_loggedStance || role != s_loggedRole) {
         s_loggedStance = stance;
@@ -2544,7 +2552,7 @@ uintptr_t FilterNativeCombatTarget(uintptr_t game, uintptr_t unit, uintptr_t can
         ReleaseSRWLockShared(&g_tacticalLock);
     }
 
-    // No tactical command: the merc stance decides (Balanced and Aggressive take the game's pick).
+    // No tactical command: the merc stance decides (Default, Bodyguard and Aggressive take the game's pick).
     if (!active) {
         const auto stance = framevr::companionai::MercStance(g_stance.load(std::memory_order_relaxed));
         if (stance != framevr::companionai::MercStance::Defensive && stance != framevr::companionai::MercStance::Passive &&

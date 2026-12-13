@@ -1299,26 +1299,34 @@ inline bool RestoreHirelingBaselines(std::span<uint8_t> table, size_t rowCount, 
 
 // Merc stance ([gameplay] companion_stance, the plaque on the tabbed menu's Mercenary page,
 // merc_stance_button.h): how the mercenary fights while no tactical command is active. A tactical
-// command and the low-life retreat always come first. Balanced is the mod's behavior from before stances, so it is the default.
-// Values are the ini's: 0 Balanced, 1 Defensive, 2 Aggressive, 3 Passive, 4 Meat shield.
+// command and the low-life retreat always come first. Default, the game's own mercenary AI with nothing
+// of the mod's, is the default (owner 2026-12-13: "I also want to have like a DEFAULT d2 logic ... that one
+// should be default"). Values are the ini's: 0 Default, 1 Bodyguard, 2 Defensive, 3 Aggressive, 4 Passive,
+// 5 Meat shield.
 enum class MercStance : uint8_t {
-    Balanced = 0,    // the game's own picks, with the bodyguard peel
-    Defensive = 1,   // fights only what is near you or on it; stays at your side
-    Aggressive = 2,  // sees further and hunts the monsters around you
-    Passive = 3,     // fights only what is next to it; stays at your side
-    MeatShield = 4,  // a weak mercenary: never stays in a fight away from you, stands between you and the nearest monster
+    Default = 0,     // the game's own AI: no wider sight, stepping in, low-life retreat or unstuck move; commands still work
+    Bodyguard = 1,   // the mod's smarter AI from before stances: the game's picks, sees further, steps in front of you
+    Defensive = 2,   // fights only what is near you or on it; stays at your side
+    Aggressive = 3,  // sees further and hunts the monsters around you
+    Passive = 4,     // fights only what is next to it; stays at your side
+    MeatShield = 5,  // a weak mercenary: never stays in a fight away from you, stands between you and the nearest monster
 };
-inline constexpr int MercStanceCount = 5;
+inline constexpr int MercStanceCount = 6;
 
 inline MercStance MercStanceFromSetting(float value) noexcept {
-    if (!std::isfinite(value)) return MercStance::Balanced;
+    if (!std::isfinite(value)) return MercStance::Default;
     const long i = std::lround(value);
-    return (i < 0 || i >= MercStanceCount) ? MercStance::Balanced : MercStance(i);
+    return (i < 0 || i >= MercStanceCount) ? MercStance::Default : MercStance(i);
 }
+
+// Does the mod's own mercenary AI run (wider sight, stepping in, the low-life retreat, the unstuck move,
+// the stance)? Not under Default; your gesture commands still do, as you give them.
+inline constexpr bool StanceAutomatic(MercStance s) noexcept { return s != MercStance::Default; }
 
 inline constexpr const char* MercStanceName(MercStance s) noexcept {
     switch (s) {
-        case MercStance::Balanced:   return "Balanced";
+        case MercStance::Default:    return "Default";
+        case MercStance::Bodyguard:  return "Bodyguard";
         case MercStance::Defensive:  return "Defensive";
         case MercStance::Aggressive: return "Aggressive";
         case MercStance::Passive:    return "Passive";
@@ -1367,10 +1375,11 @@ inline constexpr float RangedGuardRadius = 14.0f;        // ~5.6 m: a ranged mer
 inline constexpr float RangedShieldBehind = 3.0f;        // ~1.2 m: a ranged Meat shield stands this far behind you
 
 // The game's detection range for hirelings under a stance: Aggressive spots monsters as far as the
-// engine allows, Defensive and Passive keep the game's own, Balanced keeps what it had (balancedRange).
+// engine allows, Default, Defensive and Passive keep the game's own, Bodyguard the mod's (balancedRange).
 inline int StanceDetectRange(MercStance s, int balancedRange) noexcept {
     switch (s) {
         case MercStance::Aggressive: return MaxDetectRange;
+        case MercStance::Default:
         case MercStance::Defensive:
         case MercStance::Passive:
         case MercStance::MeatShield: return DefaultDetectRange;
@@ -1404,7 +1413,7 @@ inline bool StanceAllowsTarget(MercStance s, Vec2 merc, Vec2 player, Vec2 target
 
 // Does the bodyguard peel (step in front of monsters coming at you) run under this stance?
 inline constexpr bool StancePeels(MercStance s) noexcept {
-    return s == MercStance::Balanced || s == MercStance::Defensive;
+    return s == MercStance::Bodyguard || s == MercStance::Defensive;
 }
 
 // How far from you the mercenary may be before the stance walks it back; 0: no regroup walk.
