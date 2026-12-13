@@ -285,6 +285,12 @@ void ConfigureGuardStrainRecover(float seconds);
 // at the first 10 % step and below 10 % life, wind-down time from full, and an optional
 // one-beat 16-bit PCM WAV (empty: the built-in beat). Reloads the WAV only when the path changes.
 void ConfigureHeartbeat(float volume,float bpmMin,float bpmMax,float fadeSeconds,const wchar_t* file);
+// [gameplay] boss_kill_moment (1, ini only): the boss kill moment (boss_kill.h). Any thread.
+void ConfigureBossKill(bool on);
+// The game thread's mode setter saw an act boss or an uber (bosskill::Boss) start
+// to die: its unit id, MonStats row and server grid place (world units). Starts
+// the moment once per boss: the game's sound down, two heartbeats, the color drain.
+void BossKilled(uint32_t unitId,uint32_t classId,float gridX,float gridZ);
 // Bone Armor grafted onto both forearms (bone_graft.h): on/off; piece length (x
 // the forearm, wrist to elbow), metres out from the arm, degrees between pieces,
 // where a piece's middle sits (0 the wrist .. 1 the elbow) and its thickness
