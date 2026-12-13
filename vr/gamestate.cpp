@@ -804,11 +804,14 @@ void TallyStones(const RuneTally& tally,framevr::runeguide::Snapshot& stock){
         const int rune=framevr::lootbeams::RuneNumber(s.code),gem=framevr::runeguide::GemIndex(s.code);
         if(!rune&&!gem)continue;
         ++stones;
+        // The stash's Runes tab (owner 2026-12-13 log: shared stash, no tab number,
+        // one row, a slot per stack at x 8..40): each slot is its own, with its stack.
+        const bool runeTab=s.container==Items::ItemContainer::SharedStash&&s.sharedStashPage==UINT32_MAX;
         bool ok=LooseStorage(s.container)&&s.bodyLocation==0&&s.socketCount==0&&
-            s.x>=0&&s.y>=0&&s.x<16&&s.y<16;
+            s.x>=0&&s.y>=0&&(runeTab?(s.y==0&&s.x<64):(s.x<16&&s.y<16));
         for(size_t j=0;ok&&j<items.size();++j){
             if(j==i||!SamePage(items[j],s))continue;
-            if(catalog::CoversCell(items[j],s.x,s.y)){ok=false;coveredBy[i]=int(j);}
+            if(runeTab?(items[j].x==s.x&&items[j].y==s.y):catalog::CoversCell(items[j],s.x,s.y)){ok=false;coveredBy[i]=int(j);}
         }
         if(!ok)continue;
         loose[i]=true;++counted;
