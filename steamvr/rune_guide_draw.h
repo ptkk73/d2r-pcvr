@@ -548,7 +548,54 @@ inline void PaintPotential(settings::draw::Painter& p,const Recipes& words,const
     }else p.TextFit("Rune counts unavailable",TextStyle::Value,{32,954,1216,58},Color::Warn,Align::Center);
 }
 
+inline std::string RollValue(const Roll& r,int value){
+    constexpr const char* fractions[]={"",".125",".25",".375",".5",".625",".75",".875"};
+    return (r.negative?"-":"")+std::to_string(value/r.scale)+fractions[value%r.scale]+r.suffix;
+}
+inline void PaintRolls(settings::draw::Painter& p,const Evaluation& result){
+    using namespace settings::draw;
+    p.Fill({0,0,1280,1024},Color::Gold);
+    p.Stone({4,4,1272,1016},Color::StashStone,.28f);
+    p.TextFit(result.name,TextStyle::Title,{34,20,840,72},Color::Gold);
+    p.TextFit("Runeword rolls",TextStyle::Strong,{874,20,370,72},Color::Quiet,Align::Trailing);
+    p.Line(32,106,1248,106,Color::Gold,2);
+    if(result.rolls.empty()){
+        p.TextFit(result.message,TextStyle::Label,{40,410,1200,100},Color::Text,Align::Center);
+        return;
+    }
+    p.TextFit("Variable bonus",TextStyle::Value,{50,116,526,58},Color::Quiet);
+    p.TextFit("Rolled",TextStyle::Value,{588,116,162,58},Color::Quiet,Align::Center);
+    p.TextFit("Possible range",TextStyle::Value,{756,116,310,58},Color::Quiet,Align::Center);
+    p.TextFit("Score",TextStyle::Value,{1072,116,162,58},Color::Quiet,Align::Center);
+    const float step=std::min(159.f,728.f/result.rolls.size());
+    float y=182;
+    for(const auto& r:result.rolls){
+        // A larger resistance reduction is a better roll, even though its
+        // displayed value is negative. Score the underlying magnitude.
+        const float fraction=r.known?float(r.value-r.low)/(r.high-r.low):0.f;
+        const bool perfect=r.known&&r.value==r.high;
+        const auto color=!r.known?Color::Quiet:perfect?Color::GoldHi:
+                         fraction>=.75f?Color::Ok:fraction>=.4f?Color::Warn:Color::Danger;
+        p.Fill({32,y,1216,step-10},Color::StashNiche,.94f);
+        p.Fill({32,y,6,step-10},color);
+        const float h=step-34;
+        p.TextFit(r.label,TextStyle::Strong,{54,y,520,h},Color::Text);
+        p.TextFit(r.known?RollValue(r,r.value):"N/A",TextStyle::Strong,{588,y,162,h},color,Align::Center);
+        p.TextFit(RollValue(r,r.low)+" to "+RollValue(r,r.high),TextStyle::Value,
+                  {756,y,310,h},Color::Quiet,Align::Center);
+        p.TextFit(!r.known?"-":perfect?"Perfect":std::to_string(int(fraction*100+.5f))+"%",
+                  TextStyle::Strong,{1072,y,162,h},color,Align::Center);
+        p.Fill({56,y+h,1168,9},Color::Stone);
+        if(r.known)p.Fill({56,y+h,std::max(5.f,1168*fraction),9},color);
+        y+=step;
+    }
+    p.Line(32,922,1248,922,Color::Gold,2);
+    p.TextFit("Score within range    /    0% minimum    /    100% perfect",TextStyle::Value,
+              {32,934,1216,70},Color::Quiet,Align::Center);
+}
+
 inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock) {
+    if(!stock.evaluation.name.empty()){PaintRolls(p,stock.evaluation);return;}
     if(stock.quality){PaintPotential(p,words,stock);return;}
     using namespace settings::draw;
     struct Row {const Recipe* word;int missing;};

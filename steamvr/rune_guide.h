@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <vector>
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -71,7 +72,19 @@ inline int GemIndex(uint32_t code){
     }
     return 0;
 }
+struct Roll {
+    std::string label,suffix;
+    int low=0,high=0,value=0,scale=1;
+    bool known=false,negative=false;
+    bool operator==(const Roll&)const=default;
+};
+struct Evaluation {
+    std::string name,message;
+    std::vector<Roll> rolls;
+    bool operator==(const Evaluation&)const=default;
+};
 struct Snapshot {
+    Evaluation evaluation;
     uint64_t session=0;
     uint64_t target=0;
     uint32_t itemClass=0;
@@ -80,7 +93,7 @@ struct Snapshot {
     Pins pinned;
     int rune=0,sockets=0;
     std::string types;
-    bool Preview()const{return rune||!types.empty();}
+    bool Preview()const{return rune||!types.empty()||!evaluation.name.empty();}
     std::array<int,34> counts{};
     std::array<int,35> gems{};
     bool known=false;

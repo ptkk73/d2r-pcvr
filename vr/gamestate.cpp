@@ -68,6 +68,7 @@
 #include <climits>
 #include <D2RLPlugin/game_rules.h>
 #include "collection_store.h"
+#include "runeword_rolls.h"
 #include "../steamvr/collection_view.h"
 #include <sstream>
 #include "loot_beams.h"
@@ -805,24 +806,18 @@ uint32_t GuideBaseCode(uint32_t id) {
 
 const GameRuleService* guideRules=nullptr;
 struct GuideLookup {
-    uint32_t runtimeId,base;
+    uint32_t runtimeId,classId;
     Items::ItemInfo info{};
 };
 Inventory::IterationAction __cdecl FindBase(const PluginContext*,const Items::ItemInfo* item,void* data) noexcept {
     auto& lookup=*static_cast<GuideLookup*>(data);
-    if(!item||item->runtimeId!=lookup.runtimeId||item->code!=lookup.base)
+    if(!item||item->runtimeId!=lookup.runtimeId||item->classId!=lookup.classId)
         return Inventory::IterationAction::Continue;
     lookup.info=*item;
     return Inventory::IterationAction::Stop;
 }
-void ReadPotential(const PluginContext* ctx,PlayerHandle player,uint32_t code,bool ground,
-                   framevr::runeguide::Snapshot& stock){
-    const auto limits=framevr::collection::SocketLimits(code);
-    if(!limits[0]&&!limits[2]&&!limits[4])return;
-    stock.limits=limits;
-    stock.quality=int((stock.target>>29)&3);
-    stock.types=framevr::collection::ItemTypeChain(code);
-    GuideLookup lookup{uint32_t(stock.target>>32),code};
+Items::ItemInfo GuideItem(const PluginContext* ctx,PlayerHandle player,uint32_t id,uint32_t runtimeId,bool ground){
+    GuideLookup lookup{runtimeId,id};
     using C=Items::ItemContainer;
     for(auto container:{C::Inventory,C::PersonalStash,C::SharedStash,C::Equipment,C::Cube,C::Trade,C::Ground}){
         if(ground!=(container==C::Ground))continue;
@@ -831,7 +826,16 @@ void ReadPotential(const PluginContext* ctx,PlayerHandle player,uint32_t code,bo
         g_inventory->forEachInventoryItem(ctx,player,&filter,&FindBase,&lookup);
         if(lookup.info.handle)break;
     }
-    const auto& item=lookup.info;
+    return lookup.info;
+}
+void ReadPotential(const PluginContext* ctx,PlayerHandle player,uint32_t code,bool ground,
+                   framevr::runeguide::Snapshot& stock){
+    const auto limits=framevr::collection::SocketLimits(code);
+    if(!limits[0]&&!limits[2]&&!limits[4])return;
+    stock.limits=limits;
+    stock.quality=int((stock.target>>29)&3);
+    stock.types=framevr::collection::ItemTypeChain(code);
+    const auto item=GuideItem(ctx,player,stock.itemClass,uint32_t(stock.target>>32),ground);
     if(item.handle){
         if(item.socketCount||int(item.quality)!=stock.quality){stock.types.clear();return;}
         stock.itemLevel=int(item.itemLevel);
@@ -906,7 +910,8 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     const auto target=guide::Hover(now,ground);
     const bool candidate=(target&0x80000000u)!=0;
     const auto id=uint32_t(target)&0x1fffffffu;
-    const int sockets=candidate?0:int(target>>32);
+    const bool completed=!candidate&&(target&0x40000000u);
+    const int sockets=candidate||completed?0:int(target>>32);
     const bool browsing=guide::browsing.load();
     const auto pins=guide::Pinned();
     const bool tracking=!pins.ids.empty();
@@ -924,14 +929,24 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     const bool rune=id&&found!=classes.end();
     static bool wasGround=false;
     static uint64_t retry=0;
-    if(stock.target!=target||ground!=wasGround||(stock.quality&&!stock.itemLevel&&now>=retry)){
-        stock.target=target;wasGround=ground;retry=now+1000;
+    const bool incomplete=(completed&&stock.evaluation.name.empty())||(stock.quality&&!stock.itemLevel);
+    if(stock.target!=target||ground!=wasGround||(incomplete&&now>=retry)){
+        stock.target=target;stock.itemClass=id;wasGround=ground;retry=now+1000;
+        stock.evaluation={};stock.rune=stock.sockets=0;
         stock.types.clear();stock.quality=stock.itemLevel=stock.maximum=0;stock.limits={};
-        if(!rune&&(sockets||candidate)){
+        if(completed){
+            const auto item=GuideItem(ctx,player,id,uint32_t(target>>32),ground);
+            if(item.handle)stock.evaluation=guide::rolls::Evaluate(ctx,g_items,item);
+        }else if(!rune&&(sockets||candidate)){
             const auto code=GuideBaseCode(id);
             if(sockets)stock.types=framevr::collection::ItemTypeChain(code);
             else if(code)ReadPotential(ctx,player,code,ground,stock);
         }
+    }
+    if(completed&&!browsing&&!tracking){
+        stock.session=player;
+        guide::Publish(stock);
+        return;
     }
     if(!rune&&stock.types.empty()&&!browsing&&!tracking)return;
     if(now>=next) {

@@ -286,6 +286,7 @@ std::map<uint32_t, std::string> g_baseType;                          // base cod
 std::map<std::string, std::pair<std::string, std::string>> g_equiv;   // item type -> Equiv1, Equiv2 (itemtypes.txt)
 std::map<uint32_t,int> g_socketCaps;
 std::map<std::string,std::array<int,5>> g_socketLevels;
+std::filesystem::path g_itemTables;
 bool g_sizesRead = false;
 
 uint32_t CodeKey(const std::string& code) {
@@ -313,6 +314,7 @@ void ReadSizes() {
         }
     }
     if (excel.empty()) { Log("Frame collection: no extracted item tables beside the game; item sizes unknown (2 x 4 assumed)"); return; }
+    g_itemTables=excel;
     for (const wchar_t* name : {L"armor.txt", L"weapons.txt", L"misc.txt"}) {
         std::ifstream file(excel / name);
         std::string line;
@@ -1229,6 +1231,7 @@ std::array<int,5> SocketLimits(uint32_t code) {
     for(int j:{0,2,4})limits[j]=std::clamp(limits[j],0,std::min(6,cap->second));
     return limits;
 }
+std::wstring ItemTablesPath(){ReadSizes();return g_itemTables.wstring();}
 std::vector<uint32_t> BaseCodes() {
     ReadSizes();
     std::vector<uint32_t> codes;

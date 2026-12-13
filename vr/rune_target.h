@@ -10,8 +10,11 @@ inline uint64_t Target(uintptr_t item,uint32_t itemClass,uint32_t runtimeId=0) {
     uint32_t quality=0,flags=0;
     if(!ReadMemory(&data,reinterpret_cast<const void*>(item+0x10),sizeof data)||!data||
        !ReadMemory(&quality,reinterpret_cast<const void*>(data),sizeof quality)||quality<1||quality>3||
-       !ReadMemory(&flags,reinterpret_cast<const void*>(data+0x18),sizeof flags)||
-       (flags&0x04000000))return itemClass;
+       !ReadMemory(&flags,reinterpret_cast<const void*>(data+0x18),sizeof flags))return itemClass;
+    // Bit 30 tags a completed word. Its runtime ID distinguishes copies
+    // of the same word on the same base. The beam scanner passes no ID.
+    if(flags&0x04000000)
+        return runtimeId?(uint64_t(runtimeId)<<32)|0x40000000u|itemClass:itemClass;
     // Hover only: bit 31 marks an unsocketed candidate. Keep the instance ID
     // because otherwise two identical swords at different levels look alike.
     if(!(flags&0x800)){
