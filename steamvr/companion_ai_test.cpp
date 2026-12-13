@@ -1612,8 +1612,8 @@ int main() {
             assert(std::fabs(spot.x - 100.0f) < 1e-4f && std::fabs(spot.y - 102.5f) < 1e-4f);
             const Vec2 none = MeatShieldSpot(player, Vec2{ 100.0f, 108.0f }, false, anchor);
             assert(none.x == anchor.x && none.y == anchor.y);
-            const Vec2 far = MeatShieldSpot(player, Vec2{ 100.0f, 130.0f }, true, anchor);
-            assert(far.x == anchor.x && far.y == anchor.y);
+            const Vec2 distant = MeatShieldSpot(player, Vec2{ 100.0f, 130.0f }, true, anchor);   // not `far`: a Windows macro
+            assert(distant.x == anchor.x && distant.y == anchor.y);
             const Vec2 pulled = MeatShieldSpot(player, Vec2{}, false, Vec2{ 106.0f, 100.0f });   // 6 out: pulled to 3
             assert(std::fabs(pulled.x - 103.0f) < 1e-4f && std::fabs(pulled.y - 100.0f) < 1e-4f);
         }
