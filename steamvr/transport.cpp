@@ -1567,6 +1567,7 @@ std::shared_ptr<const runeguide::Book> runeBook;
 runeguide::Snapshot runeSource;
 respecbutton::Spot runeSpot;
 uint64_t runeUntil=0;
+bool runeOpen=false;   // the guide was asked for on an item's tag: it stays until put away
 // The floating map's grab hint (grab_hint.h): its glows painted into the static image this session; its sign too.
 bool grabHintReady=false,grabHintSigns=false;
 // An item let go outside the tabbed menu drops (menu_drop.h): the pad's X, the controller
@@ -1940,7 +1941,7 @@ void ClearInput() {
     gamestate::MenuMap(false);
     menuControls.Suspend();menuNavigation.Reset();nativeMenuPad={};laserClick={};npcConfirm.Reset();statsDrag.Reset();panelinput::UseController();
     stashInput.Reset();stashShown=false;stashPad=0;
-    runePress.Reset();runeUntil=0;runeBrowser.open=false;runeguide::browsing.store(false);
+    runePress.Reset();runeUntil=0;runeOpen=false;runeBrowser.open=false;runeguide::browsing.store(false);
     statsPress.Reset();statsShown=statsLit=false;statsPagesShown=statsPageCapture=false;menuDrop.Reset();
     mercStancePress.Reset();mercStanceShown=mercStanceLit=mercMenuOpen=false;mercMenuHover=-1;
     handControls.Suspend();
@@ -3657,30 +3658,35 @@ void MenuPointer(const menus::Pad& controls) {
             dotPose.orientation={board.orientation.x,board.orientation.y,board.orientation.z,board.orientation.w};
         }
     }
-    // Only the title takes focus. The rest of the passive card lets the
-    // laser cross to another inventory slot without trapping the pointer.
+    // The rune guide opens only on request (owner 2026-12-13). A hovered rune, base or
+    // runeword shows a small tag below it; a trigger pull on the tag opens the guide at
+    // one fixed place, where it stays while the laser goes elsewhere. A pull on its title
+    // opens the full runeword browser (its Close comes back here); a pull anywhere else
+    // on it puts it away. The pull never reaches the game, so nothing is picked up.
     const auto runeNow=GetTickCount64();
+    const bool runeShown=runeBrowser.open||((runeOpen||runeNow<runeUntil)&&runeReady);
     const bool insideRune=!gamestate::PauseOpen()&&spatialReady&&pointerHit&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
         !journalMode&&!chatShown&&!collection::TabWanted()&&!gamestate::CursorItemHeld()&&
-        runeNow<runeUntil&&(runeBrowser.open||runeReady)&&runeSource.session==gamestate::LocalPlayer()&&
+        runeShown&&runeSource.session==gamestate::LocalPlayer()&&
         respecbutton::Hit(runeSpot,surface.width,surface.height,hit.u,hit.v);
     const float runeY=insideRune?1024.f*(.5f+((hit.v-.5f)*surface.height+runeSpot.y)/runeSpot.height):-1.f;
-    if(!insideRune){
-        if(runeBrowser.open)runeUntil=0;
-        runeBrowser.open=false;
-    }
-    else if(!runeBrowser.open&&runeY<76.f&&!pressed){
-        if(!runeBook||runeBook->empty())
-            runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
-        runeBrowser={};runeBrowser.open=true;
-    }
-    const bool runeClick=runePress.Step(runeBrowser.open,pressed,runeNow);
-    const bool runeOwns=runeBrowser.open||runePress.Held();
+    const bool runeTap=runePress.Step(insideRune,pressed,runeNow);
+    const bool runeOwns=insideRune||runePress.Held();
     if(runeBrowser.open){
         runeBrowser.level=interactionInput.snapshot.experience.level;
         const float x=1280.f*(.5f+((hit.u-.5f)*surface.width-runeSpot.x)/runeSpot.width);
-        runeguide::Browse(*runeBook,runeBrowser,runeSource,nullptr,x,runeY,runeClick);
-        if(!runeBrowser.open)runeUntil=0;
+        runeguide::Browse(*runeBook,runeBrowser,runeSource,nullptr,x,runeY,runeTap);
+    }else if(runeOpen){
+        if(runeTap){
+            if(runeY<92.f){
+                if(!runeBook||runeBook->empty())
+                    runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
+                runeBrowser={};runeBrowser.open=true;
+            }else runeOpen=false;
+        }
+    }else if(insideRune){
+        runeUntil=runeNow+1200;   // the tag stays while the laser rests on it
+        if(runeTap)runeOpen=true;
     }
     const bool surfaceHit=pointerHit;
     if(runeOwns)pointerHit=false; // keep underlying stash controls from receiving guide clicks
@@ -11727,34 +11733,56 @@ void EndPair() {
     const auto runeSession=gamestate::LocalPlayer();
     const bool menuGuide=spatialMode&&SurfacePlaced()&&!journalMode&&!gamestate::CursorItemHeld();
     const bool guideAllowed=layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
-    if(!guideAllowed||!menuGuide||runeSource.session!=runeSession||runeTime>=runeUntil){
-        runeBrowser.open=false;runeUntil=0;
+    if(!guideAllowed||!menuGuide||runeSource.session!=runeSession){
+        runeBrowser.open=false;runeOpen=false;runeUntil=0;
     }
     const bool browsing=runeBrowser.open;
-    runeguide::browsing.store(browsing);
+    runeguide::browsing.store(browsing||runeOpen);   // keeps the rune counts fresh while it is open
     runeguide::Snapshot guide;
-    if(browsing){
+    static uint64_t hoverTarget=0,hoverSince=0;
+    if(browsing||runeOpen){
         const auto stock=runeguide::Stock(runeSession);
         runeSource.counts=stock.counts;runeSource.gems=stock.gems;
         runeSource.known=stock.known;runeSource.pinned=stock.pinned;
-        guide=runeSource;runeUntil=runeTime+500;
+        runeSource.hint=false;runeSource.interactive=true;
+        guide=runeSource;
+        // One place, always: the left half of the menu (the stash or character side),
+        // never chosen by where the laser happens to be.
+        const auto size=UiSurfaceSize();
+        const float width=std::min(.48f*size.width,1.16f*size.height);
+        const float y=(upperBandMenuMode||gamestate::StashButtonsShown())?-panels::UpperBandOffset(size):0.f;
+        runeSpot={-.25f*size.width,y,width,width*.8f};
+        hoverTarget=0;
     }else if(guideAllowed&&(groundGuide||menuGuide)){
-        guide=runeguide::Current(runeSession,runeTime,groundGuide);
-        if(menuGuide&&guide.Preview()){
-            const auto size=UiSurfaceSize();
-            const float width=std::min(.48f*size.width,1.16f*size.height);
-            const float y=(upperBandMenuMode||gamestate::StashButtonsShown())?-panels::UpperBandOffset(size):0.f;
-            if(guide.target!=runeSource.target||!runeUntil)
-                runeSpot.x=(uiCursorU<.5f?.25f:-.25f)*size.width;
-            runeSpot.y=y;runeSpot.width=width;runeSpot.height=width*.8f;
-            guide.interactive=true;
-            runeSource=guide;
-            runeUntil=guide.evaluation.name.empty()?runeTime+650:0;
-        }else if(menuGuide&&runeTime<runeUntil)guide=runeSource;
+        const auto current=runeguide::Current(runeSession,runeTime,groundGuide);
+        if(menuGuide&&current.Preview()){
+            // The tag waits for a short rest on the item, so a laser sweeping the grid
+            // never trips over tags left below the items it crossed.
+            if(current.target!=hoverTarget){hoverTarget=current.target;hoverSince=runeTime;}
+            if(runeTime-hoverSince>=450){
+                if(current.target!=runeSource.target||!runeUntil){
+                    // Below the item, clear of the game's own tooltip above it.
+                    const auto size=UiSurfaceSize();
+                    const float w=.08f*size.width,h=w*.8f;
+                    const float x=std::clamp((uiCursorU-.5f)*size.width,-.5f*size.width+.5f*w,.5f*size.width-.5f*w);
+                    const float y=std::clamp((.5f-uiCursorV)*size.height-.5f*h-.02f*size.width,
+                                             -.5f*size.height+.5f*h,.5f*size.height-.5f*h);
+                    runeSpot={x,y,w,h};
+                }
+                guide=current;guide.hint=true;guide.interactive=true;
+                runeSource=guide;runeUntil=runeTime+1200;
+            }else if(current.target==runeSource.target&&runeTime<runeUntil)guide=runeSource;
+            else runeUntil=0;
+        }else{
+            hoverTarget=0;
+            if(menuGuide&&runeTime<runeUntil)guide=runeSource;
+            else if(groundGuide&&current.Preview()){guide=current;guide.hint=true;guide.ground=true;}
+        }
     }
     const auto browser=browsing?runeBrowser:runeguide::Browser{};
     if(collectionOpen!=collectionWasOpen||browser.open!=requestedBrowser.open||
-       guide.session!=requestedGuide.session||guide.target!=requestedGuide.target||guide.Preview()!=requestedGuide.Preview()){
+       guide.session!=requestedGuide.session||guide.target!=requestedGuide.target||guide.Preview()!=requestedGuide.Preview()||
+       guide.hint!=requestedGuide.hint){
         runeRequest=0;
         runeReady=false;
         requestedGuide=guide;requestedBrowser=browser;
@@ -11834,8 +11862,9 @@ void EndPair() {
     }
     if(guide.Preview()&&runeReady&&!runePending&&count<contentLimit) {
         if(groundGuide) {
-            motionQuad(collectionPanel,XrPose({{.36f,.04f,-.89f},math::Yaw(-.38f)}),
-                       .53f,.424f,Rect(panelatlas::Collection),sharedChain);
+            // Floor items only get the tag: there is no laser to pull on a head-fixed card.
+            motionQuad(collectionPanel,XrPose({{.30f,.02f,-.89f},math::Yaw(-.38f)}),
+                       .2f,.16f,Rect(panelatlas::Collection),sharedChain);
             collectionPanel.space=headSpace;
         } else {
             const auto pose=UiSurfacePose();
@@ -12969,7 +12998,7 @@ void Shutdown(bool preserveResolution) {
 
     EndPair();ClearInput();
     runePainter.Stop();runeRequest=0;runeReady=runePending=false;
-    runeSource={};runeUntil=0;runeBrowser={};runeBook.reset();
+    runeSource={};runeUntil=0;runeOpen=false;runeBrowser={};runeBook.reset();
     runeguide::Point({});runeguide::browsing.store(false);
     allyPainter.Stop();interactionPainter.Stop();bloodPainter.Stop();arcanePainter.Stop();glyphPainter.Stop();strainPainter.Stop();noticePainter.Stop();settingsPainter.Stop();turnCompiler.Stop();bodyStepper.Stop();bodyNow={};interaction::icons::Shutdown();
 

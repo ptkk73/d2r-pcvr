@@ -770,15 +770,36 @@ void ProbeStashWidgets(const PluginContext* ctx) {
 }
 
 #ifdef D2RVR_NATIVE_OPENXR
+// The inventory walk also reports the runes sitting in a finished runeword's
+// sockets (owner 2026-12-13: used runes counted as owned). Those are spent, so
+// each runeword found in the counted pages gives its recipe back.
+struct RuneTally {
+    framevr::runeguide::Snapshot* stock=nullptr;
+    std::array<int,34> socketed{};
+    int words=0;
+};
 Inventory::IterationAction __cdecl CountRunes(const PluginContext*,const Items::ItemInfo* item,void* data) noexcept {
-    if(item) {
-        const int rune=framevr::lootbeams::RuneNumber(item->code);
-        const int gem=framevr::runeguide::GemIndex(item->code);
-        if(rune||gem) {
-            auto& stock=*static_cast<framevr::runeguide::Snapshot*>(data);
-            auto& count=rune?stock.counts[rune]:stock.gems[gem];
-            count+=std::min(INT_MAX-count,std::max(1,int(item->quantity)));
-        }
+    if(!item)return Inventory::IterationAction::Continue;
+    auto& tally=*static_cast<RuneTally*>(data);
+    const int rune=framevr::lootbeams::RuneNumber(item->code);
+    const int gem=framevr::runeguide::GemIndex(item->code);
+    if(rune||gem) {
+        auto& count=rune?tally.stock->counts[rune]:tally.stock->gems[gem];
+        count+=std::min(INT_MAX-count,std::max(1,int(item->quantity)));
+    }else if(item->socketedItemCount){
+        namespace catalog=framevr::collection;
+        const auto record=catalog::RunewordRecordOf(*item);
+        if(record==UINT32_MAX)return Inventory::IterationAction::Continue;
+        const auto& library=catalog::TabLibrary();
+        constexpr auto category=catalog::Category::Runewords;
+        const auto slot=library.SlotOf(category,record);
+        const auto* entry=slot<library.Size(category)?library.At(category,slot):nullptr;
+        if(!entry)return Inventory::IterationAction::Continue;
+        std::istringstream codes(entry->extra);
+        std::string code;
+        while(codes>>code)
+            if(const int n=framevr::lootbeams::RuneNumber(catalog::Library::CodeOf(code)))++tally.socketed[n];
+        ++tally.words;
     }
     return Inventory::IterationAction::Continue;
 }
@@ -1105,10 +1126,23 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         Inventory::ItemFilter filter{};filter.structSize=Inventory::ItemFilterSize;
         using C=Items::ItemContainer;
         stock.known=true;
+        RuneTally tally{&stock};
         for(auto container:{C::Inventory,C::PersonalStash,C::SharedStash}) {
             filter.containerMask=Items::ContainerBit(container);
-            if(g_inventory->forEachInventoryItem(ctx,player,&filter,&CountRunes,&stock)!=Inventory::Result::Success)
+            if(g_inventory->forEachInventoryItem(ctx,player,&filter,&CountRunes,&tally)!=Inventory::Result::Success)
                 stock.known=false;
+        }
+        int spent=0;
+        for(int n=1;n<=33;++n){
+            const int used=std::min(stock.counts[n],tally.socketed[n]);
+            stock.counts[n]-=used;spent+=used;
+        }
+        static int lastSpent=-1;
+        if(spent!=lastSpent){
+            lastSpent=spent;
+            char line[128];
+            std::snprintf(line,sizeof line,"Frame runewords: %d socketed runes left out of the counts (%d runewords)",spent,tally.words);
+            Log(line);
         }
     }
     stock.itemClass=id;
