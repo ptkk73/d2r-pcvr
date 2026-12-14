@@ -244,10 +244,12 @@ inline void Order(paint::Painter& p,std::string_view names,const std::vector<int
     for(int n:sockets){
         if(count==6)break;
         texts[size_t(count)]=lang::Rune(n)+(count+1<int(sockets.size())?" ":"");
-        // The game's own colour words: white what you hold, rune orange what the
-        // Cube can make from what you hold, red (an unmet requirement) what is missing.
-        const auto color=!stock.known?Color::Quiet:remaining[n]-- > 0?Color::Ok:
-                         (plan.mask&(1u<<count))?Color::Changed:Color::Danger;
+        // Spend a physical copy per socket. A missing repeat stays red even
+        // when the cube planner can supply it later.
+        const bool repeat=remaining[n]<stock.counts[n];
+        const bool held=remaining[n]-- > 0;
+        const auto color=held?Color::Ok:!stock.known?Color::Quiet:
+                         !repeat&&(plan.mask&(1u<<count))?Color::Changed:Color::Danger;
         spans[size_t(count)]={texts[size_t(count)],color};
         ++count;
     }

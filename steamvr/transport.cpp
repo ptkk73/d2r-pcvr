@@ -3393,6 +3393,14 @@ XrPosef UiSurfacePose() {
         pose.position={p.x,p.y,p.z};
     }
     if(NpcMenuPulled()){const auto p=npcmenu::Nearer(npcMenuEyes,V(pose.position),npcMenuPull);pose.position={p.x,p.y,p.z};}
+    // Move the native quad and its pointer plane together. The guide hinges
+    // on that same surface, so opening it brings both panels into view.
+    if(runeOpen&&runeReady) {
+        const auto size=UiSurfaceSize();
+        const float band=std::min(size.height,size.width*9.f/16.f);
+        const auto p=V(pose.position)+math::Rotate(Q(pose.orientation),{-.78f*band,0,0});
+        pose.position={p.x,p.y,p.z};
+    }
     return pose;
 }
 // The VR keyboard's layout and board this frame, as MenuPointer aims at it and the layer draws it,
@@ -3583,7 +3591,7 @@ void ChatStep(){
 // same plane, including the part outside the native menu's pointer bounds.
 XrPosef RuneCardPose(XrPosef surfacePose) {
     const auto q=Q(surfacePose.orientation);
-    const auto turn=math::Yaw(-.45f);
+    const auto turn=math::Yaw(-.32f);
     auto offset=math::Vec{runeSpot.x,runeSpot.y,.012f};
     offset=offset+math::Rotate(turn,{.5f*runeSpot.width,0,0});
     return XrPose({V(surfacePose.position)+math::Rotate(q,offset),math::Multiply(q,turn)});
