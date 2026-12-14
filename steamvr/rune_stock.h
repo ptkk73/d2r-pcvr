@@ -5,8 +5,8 @@
 // The stash's Gems / Materials / Runes tabs keep one unit per kind of stone,
 // with its stack. The SDK's item copy calls each of them quantity 1 (owner's
 // 2026-12-14 log: Tal and Tir both one, while his save held four Tal and no
-// Tir). So the stack comes from the unit itself: its quantity stat. A slot the
-// player emptied keeps its unit at quantity 0, and counts nothing.
+// Tir). The ordinary quantity stat also reads zero on populated rune slots.
+// The UI reader resolves the slot amount before passing it here.
 //
 // Each tab slot must prove its own quantity. The SDK placeholder is also
 // present on empty slots, even if every stack is empty or still loading.
@@ -18,7 +18,7 @@ struct Stone {
     bool advancedTab=false;// on the Gems / Materials / Runes tabs
     int sdkQuantity=1;     // ItemInfo::quantity
     bool unitRead=false;   // the unit was found in the client's item list
-    int quantityStat=0;    // its stat 70
+    int quantityStat=0;    // resolved amount (live label or native count)
 };
 // True when the tabs' stacks can be read from the units.
 inline bool StacksReadable(const std::vector<Stone>& stones) {

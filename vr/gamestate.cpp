@@ -72,6 +72,7 @@
 #include "collection_store.h"
 #include "runeword_rolls.h"
 #include "rune_stock.h"
+#include <charconv>
 #include "melee.h"
 #include "unit_stats.h"
 #include "rune_guide_lang.h"
@@ -849,6 +850,38 @@ std::string GuideTooltip(const PluginContext* ctx,ItemHandle item){
 // Advanced tab units belong to the shared stash, not the hero's linked
 // inventory. Resolve them on the owning game thread by runtime ID and class.
 // Never carry a unit pointer across callbacks.
+struct TabCounts {
+    std::array<int,34> labels{};
+    TabCounts(){labels.fill(-1);}
+    void ReadLabels(const PluginContext* ctx){
+        if(!g_stashButtons.load()||!g_widgets||!g_widgets->findPanel||!g_widgets->findWidget||
+           !HasWidgetServiceField(g_widgets,WidgetServiceGetWidgetStateFieldEnd)||
+           !HasWidgetServiceField(g_widgets,WidgetServiceGetTextFieldEnd)||!g_widgets->getText||
+           !g_widgets->getWidgetState)return;
+        using W=Widgets::WidgetHandle;
+        constexpr auto ok=Widgets::Result::Success;
+        W panel=0,tab=0;
+        Widgets::State state{};
+        if(g_widgets->findPanel(ctx,"BankExpansionLayout",&panel)!=ok||!panel||
+           g_widgets->findWidget(ctx,panel,"advancedstash_runes",&tab)!=ok||!tab||
+           g_widgets->getWidgetState(ctx,tab,&state)!=ok||!state.visible)return;
+        for(int n=1;n<=33;++n){
+            char code[8],text[64]{};uint32_t needed=0;
+            std::snprintf(code,sizeof code,"r%02d",n);
+            labels[n]=-1;
+            W slot=0,label=0;
+            if(g_widgets->findWidget(ctx,tab,code,&slot)!=ok||!slot||
+               g_widgets->findWidget(ctx,slot,"countText",&label)!=ok||!label||
+               g_widgets->getText(ctx,label,text,sizeof text,&needed)!=ok)continue;
+            int value=0;
+            text[sizeof text-1]=0;
+            const auto end=text+std::strlen(text);
+            const auto parsed=std::from_chars(text,end,value);
+            if(parsed.ec==std::errc{}&&parsed.ptr==end&&value>=0)labels[n]=value;
+        }
+    }
+};
+TabCounts tabCounts;
 struct TabStack {
     ItemHandle handle;
     uint32_t id,cls;
@@ -948,6 +981,7 @@ void TallyStones(const PluginContext* ctx,const RuneTally& tally,framevr::runegu
     const auto& items=tally.items;
     std::vector<rs::Stone> stones(items.size());
     std::vector<bool> stone(items.size(),false),shares(items.size(),false),fromGame(items.size(),false);
+    std::vector<const char*> origin(items.size(),nullptr);
     std::vector<TabStack> tabHandles,answer;
     {
         std::lock_guard lock(g_tabStackMutex);
@@ -964,7 +998,7 @@ void TallyStones(const PluginContext* ctx,const RuneTally& tally,framevr::runegu
         // they arrived, its x only that order): each is its own slot.
         const bool tab=s.container==Items::ItemContainer::SharedStash&&s.sharedStashPage==UINT32_MAX;
         bool ok=LooseStorage(s.container)&&s.bodyLocation==0&&s.socketCount==0&&
-            s.x>=0&&s.y>=0&&(tab?(s.y==0&&s.x<64):(s.x<16&&s.y<16));
+            s.x>=0&&s.y>=0&&(tab?(s.y==0&&s.x<256):(s.x<16&&s.y<16));
         for(size_t j=0;ok&&j<items.size();++j){
             if(j==i||!SamePage(items[j],s))continue;
             if(tab?(items[j].x==s.x&&items[j].y==s.y):catalog::CoversCell(items[j],s.x,s.y)){ok=false;shares[i]=true;}
@@ -980,11 +1014,21 @@ void TallyStones(const PluginContext* ctx,const RuneTally& tally,framevr::runegu
         auto& st=stones[i];
         if(!st.advancedTab||!st.loose)continue;
         auto& slot=tabHandles[slotIndex++];
-        if(slot.quantity<0)needServer=true;
-        if(slot.quantity<0)for(const auto& cached:answer){
+        const int rune=framevr::lootbeams::RuneNumber(items[i].code);
+        // A zero read of the ordinary quantity stat cannot distinguish an
+        // empty slot from a non-stackable rune. Ask the owner in both cases.
+        if(slot.quantity<=0)for(const auto& cached:answer){
             if(cached.id!=slot.id||cached.cls!=slot.cls||cached.handle!=slot.handle)continue;
-            slot.quantity=cached.quantity;fromGame[i]=slot.quantity>=0;
+            if(cached.quantity>0){slot.quantity=cached.quantity;fromGame[i]=true;}
             break;
+        }
+        if(rune&&tabCounts.labels[rune]>=0){
+            slot.quantity=tabCounts.labels[rune];
+            origin[i]="label/";
+        }
+        if(!origin[i]&&slot.quantity<=0){
+            needServer=true;
+            if(rune)slot.quantity=-1; // stat 70 alone is not evidence of an empty rune slot
         }
         if(slot.quantity<0)stock.known=false;
         else {st.unitRead=true;st.quantityStat=slot.quantity;}
@@ -1024,7 +1068,7 @@ void TallyStones(const PluginContext* ctx,const RuneTally& tally,framevr::runegu
         char code[5]{};std::memcpy(code,&s.code,4);
         std::snprintf(line,sizeof line,"Frame runewords:   %s %s %d container=%u page=%d shared=%d body=%d x=%d y=%d qty=%d stat70=%s%d id=%u%s tip=%s",
             code,stones[i].loose?"loose":"left out",taken[i],unsigned(s.container),int(s.inventoryPage),int(s.sharedStashPage),
-            int(s.bodyLocation),int(s.x),int(s.y),int(s.quantity),fromGame[i]?"game/":stones[i].unitRead?"client/":"none/",stones[i].quantityStat,
+            int(s.bodyLocation),int(s.x),int(s.y),int(s.quantity),origin[i]?origin[i]:fromGame[i]?"game/":stones[i].unitRead?"client/":"none/",stones[i].quantityStat,
             unsigned(s.runtimeId),shares[i]?" (shares a cell)":"",rune?GuideTooltip(ctx,s.handle).c_str():"");
         Log(line);
     }
@@ -1289,6 +1333,7 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     static guide::Snapshot stock;
     if(player!=session) {
         {std::lock_guard lock(g_tabStackMutex);++g_tabGeneration;g_tabStacks.clear();g_tabStackAsk.clear();g_tabStackQueuedAt=0;}
+        tabCounts=TabCounts{};
         session=player;classes={};stock={};next=0;guide::Publish({});guide::PublishWishes(nullptr);
     }
     if(player==InvalidPlayerHandle||!g_inventory||!g_inventory->forEachInventoryItem)return;
@@ -1302,6 +1347,7 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         if(stock.target){stock.target=0;guide::Publish({});}
         return;
     }
+    if(g_stashButtons.load())tabCounts.ReadLabels(ctx);
     auto pointer=guide::Laser();
     const bool laser=(g_stashButtons.load()||guide::inventoryOpen.load())&&pointer.at&&(pointer.at>now||now-pointer.at<350);
     const bool ground=!laser&&!g_menu.load()&&!g_stashButtons.load()&&!guide::inventoryOpen.load();
@@ -1385,8 +1431,8 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         guide::Publish({});
         return;
     }
-    if(now>=next) {
-        next=now+(tracking&&!target&&!browsing?1000:500);
+    if(now>=next||g_stashButtons.load()||guide::inventoryOpen.load()) {
+        next=now+(g_stashButtons.load()||guide::inventoryOpen.load()?0:tracking&&!target&&!browsing?1000:500);
         stock.counts={};stock.gems={};stock.session=player;
         Inventory::ItemFilter filter{};filter.structSize=Inventory::ItemFilterSize;
         using C=Items::ItemContainer;
@@ -1398,7 +1444,7 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
                 stock.known=false;
         }
         TallyStones(ctx,tally,stock);
-        if(!stock.known)next=now+200;
+        if(!stock.known&&next>now)next=now+200;
     }
     stock.itemClass=id;
     if(!lookupSockets)stock.sockets=sockets;
