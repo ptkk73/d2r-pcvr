@@ -12,15 +12,29 @@ int main() {
         Check(Boss(333,false),"Diablo Clone");
         Check(!Boss(0,false)&&!Boss(250,false)&&!Boss(703,false)&&!Boss(710,false),"anything else is not a boss");
     }
-    {   // The drain: none before the blow, up within InS, held, gone by EndS.
-        Check(DrainAt(-.1f)==0&&DrainAt(0)==0,"nothing before the blow");
-        Check(DrainAt(InS*.5f)>0&&DrainAt(InS*.5f)<Drain,"rising");
-        Check(Near(DrainAt(InS),Drain)&&Near(DrainAt(HoldS),Drain),"held at its strength");
-        Check(DrainAt((HoldS+EndS)/2)>0&&DrainAt((HoldS+EndS)/2)<Drain,"snapping back");
-        Check(DrainAt(EndS)==0&&DrainAt(5)==0,"gone as the loot falls");
-        Check(DrainAt(NAN)==0&&!Active(NAN)&&!Active(EndS)&&Active(0)&&Active(1),"active only in the moment");
+    {   // The grade: a boss's, none before the blow, up within InS, held, gone by EndS.
+        const auto B=Tier::Boss;
+        Check(GradeAt(-.1f,B)==0&&GradeAt(0,B)==0,"nothing before the blow");
+        Check(GradeAt(InS*.5f,B)>0&&GradeAt(InS*.5f,B)<Saturate,"rising");
+        Check(Near(GradeAt(InS,B),Saturate)&&Near(GradeAt(HoldS,B),Saturate),"held at its strength");
+        Check(GradeAt((HoldS+EndS)/2,B)>0&&GradeAt((HoldS+EndS)/2,B)<Saturate,"snapping back");
+        Check(GradeAt(EndS,B)==0&&GradeAt(5,B)==0,"gone as the loot falls");
+        Check(GradeAt(NAN,B)==0&&!Active(NAN)&&!Active(EndS)&&Active(0)&&Active(1),"active only in the moment");
         Check(EndS<=1.6f,"short: never slows a run");
-        float was=0;for(float t=0;t<=HoldS;t+=.01f){Check(DrainAt(t)>=was-1e-6f,"never dips while it rises");was=DrainAt(t);}
+        Check(Saturate>0&&Saturate<=.5f,"a little more color, never garish");
+        float was=0;for(float t=0;t<=HoldS;t+=.01f){Check(GradeAt(t,B)>=was-1e-6f,"never dips while it rises");was=GradeAt(t,B);}
+    }
+    {   // Tiers: bosses 100 %, super uniques 60 %, uniques 40 %, champions nothing.
+        Check(Style(Tier::Boss).strength==1&&Near(Style(Tier::SuperUnique).strength,.6f)&&Near(Style(Tier::Unique).strength,.4f),"100 / 60 / 40");
+        Check(!Counts(Tier::Champion)&&Counts(Tier::Unique)&&Counts(Tier::SuperUnique)&&Counts(Tier::Boss),"champions excluded");
+        float peak[4]{};
+        for(int k=0;k<4;++k)for(float t=0;t<2;t+=.01f)peak[k]=std::max(peak[k],GradeAt(t,Tier(k)));
+        Check(peak[0]==0&&Near(peak[1],Saturate*.4f,1e-3f)&&Near(peak[2],Saturate*.6f,1e-3f)&&Near(peak[3],Saturate,1e-3f),"the grade scales with the tier");
+        Check(TierShockAt(.1f,Tier::Champion).light==0&&TierShockAt(.1f,Tier::Unique).light<TierShockAt(.1f,Tier::SuperUnique).light&&
+              TierShockAt(.1f,Tier::SuperUnique).light<TierShockAt(.1f,Tier::Boss).light,"the ripple too");
+        Check(Near(TierShockAt(.1f,Tier::Boss).light,ShockAt(.1f).light)&&Near(TierShockAt(.1f,Tier::Boss).radiusM,ShockAt(.1f).radiusM),"a boss's ripple is the full one");
+        Check(TierShockAt(.2f,Tier::Unique).radiusM<ShockAt(.2f).radiusM,"a smaller ripple for a unique");
+        Check(GradeAt(Style(Tier::Unique).duration,Tier::Unique)==0&&LengthS(Tier::Unique)<LengthS(Tier::Boss)&&LengthS(Tier::Champion)==0,"shorter for lesser kills");
     }
     {   // The game's sound: down fast, back by EndS, never louder than its own.
         Check(VolumeAt(-1)==1&&VolumeAt(EndS)==1,"its own level outside the moment");

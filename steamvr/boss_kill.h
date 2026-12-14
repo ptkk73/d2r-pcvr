@@ -3,13 +3,14 @@
 // On the killing blow against an act boss (Andariel, Duriel, Mephisto, Diablo,
 // Baal) or an uber, the world goes quiet for about a second and a half: the
 // game's sound is turned down and two heartbeats play over it, and the world
-// drains of color while the boss keeps its own (TurnWarp::Look, the death
-// screen's look in reverse). Then everything snaps back as the loot falls.
+// turns a little more colorful with a ripple of light from the boss
+// (TurnWarp::Shock). Then everything snaps back as the loot falls. Super
+// uniques and uniques get a weaker grade and ripple (Tier).
 // The camera never moves and the game is never slowed.
 //
 // Pure: which monsters count, and the moment's strengths over time.
 // vr/melee.cpp sees the death at the game's mode setter; transport.cpp plays
-// the sound, turns the game down and draws the drain.
+// the sound, turns the game down and draws the grade and the ripple.
 #include "frame_math.h"
 #include "heartbeat.h"
 #include "world_coordinates.h"
@@ -19,11 +20,10 @@
 #include <vector>
 
 namespace framevr::bosskill {
-constexpr float InS=.25f;        // the drain settles in this long after the blow
+constexpr float InS=.25f;        // the grade settles in this long after the blow
 constexpr float DuckInS=.12f;    // the game's sound goes down this fast
 constexpr float HoldS=1.15f;     // held to here, then
 constexpr float EndS=1.5f;       // snapped back by here: the loot is on the floor
-constexpr float Drain=.85f;      // how gray the world goes (1: no color at all)
 constexpr float Duck=.35f;       // the game's sound at the quietest (x its own level)
 constexpr float BeatLeadS=.1f;   // the first beat this long after the blow
 constexpr float BeatBpm=88;      // the two beats this far apart (60/88 s)
@@ -47,7 +47,6 @@ inline float Envelope(float seconds,float in) {
 }
 // The world's drain (TurnWarp::Look's amount.x) and the game's volume (its
 // own level x this) `seconds` after the blow.
-inline float DrainAt(float seconds) {return Drain*Envelope(seconds,InS);}
 inline float VolumeAt(float seconds) {return 1-(1-Duck)*Envelope(seconds,DuckInS);}
 inline bool Active(float seconds) {return std::isfinite(seconds)&&seconds>=0&&seconds<EndS;}
 // The heartbeats play in the turned-down sound: louder by as much, up to the
@@ -111,25 +110,46 @@ inline Wave ShockAt(float seconds) {
     return w;
 }
 
+// How strong a kill's moment is. Act bosses and ubers get all of it; super
+// uniques and uniques the color and the ripple only, weaker and shorter (no
+// sound, no heartbeats, no rumble: a run kills dozens). Champions and minions
+// get nothing (Owner 2026-12-14: "the champions we can exclude").
 enum class Tier {Champion,Unique,SuperUnique,Boss};
-struct Profile {float duration,radius,width,light,bend;};
+struct Profile {float strength,duration,radius;};   // x the boss's grade, ripple light and bend; the grade's length (s); x the ripple's reach
 inline Profile Style(Tier tier) {
     switch(tier) {
-    case Tier::Champion:    return {.20f,.24f,.32f,.11f,0.f};
-    case Tier::Unique:      return {.28f,.38f,.46f,.32f,.12f};
-    case Tier::SuperUnique: return {.38f,.60f,.68f,.60f,.35f};
-    default:                return {EndS,1,1,1,1};
+    case Tier::Boss:        return {1.f,EndS,1.f};
+    case Tier::SuperUnique: return {.6f,.9f,.75f};
+    case Tier::Unique:      return {.4f,.7f,.6f};
+    default:                return {0.f,0.f,0.f};
     }
 }
-inline Wave EliteShockAt(float seconds,Tier tier) {
+inline bool Counts(Tier tier) {return Style(tier).strength>0;}
+// The color grade: the world a little more saturated, not drained (Owner
+// 2026-12-14: the black and white was too much). Its chroma x (1 + this) at full.
+constexpr float Saturate=.35f;
+// The grade `seconds` after the kill: up over InS (a boss) or 0.15 s, held to
+// three quarters of its length (a boss: to HoldS), back to none by its end.
+inline float GradeAt(float seconds,Tier tier) {
     const auto style=Style(tier);
-    auto wave=ShockAt(seconds*(ShockS/style.duration));
-    wave.radiusM*=style.radius;
-    wave.widthM*=style.width;
-    wave.light*=style.light;
-    wave.bend*=style.bend;
+    if(!(style.strength>0)||!std::isfinite(seconds)||seconds<0||seconds>=style.duration)return 0;
+    if(tier==Tier::Boss)return Saturate*Envelope(seconds,InS);
+    const float hold=style.duration*.75f;
+    const float rise=Smooth(seconds/.15f),fall=seconds<=hold?1.f:1-Smooth((seconds-hold)/(style.duration-hold));
+    return Saturate*style.strength*std::min(rise,fall);
+}
+// The ripple for this kill: the boss's wave, its light and bend x the tier's
+// strength and its reach x the tier's radius. Always ShockS long.
+inline Wave TierShockAt(float seconds,Tier tier) {
+    const auto style=Style(tier);
+    auto wave=ShockAt(seconds);
+    if(!(style.strength>0))return {};
+    wave.radiusM*=style.radius;wave.widthM*=style.radius;
+    wave.light*=style.strength;wave.bend*=style.strength;
     return wave;
 }
+// The moment's length for this kill: the grade's (the ripple ends inside it).
+inline float LengthS(Tier tier) {return std::max(Style(tier).duration,Counts(tier)?ShockS:0.f);}
 
 // One moment per boss: its death is seen once (mode Death), but a hosted
 // game's client copy or a replayed mode must never start a second.

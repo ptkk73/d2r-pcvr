@@ -9276,51 +9276,50 @@ bool TurnTarget(ID3D12Resource* image) {
     }
     return true;
 }
-// The boss kill moment's drain (boss_kill.h), drawn with the death screen's
-// look (TurnWarp::Look): the world toward gray, the boss kept in its colors in
-// a soft circle round it; nothing darkens. Its own TurnWarp, built at the
-// first boss, so never a descriptor an eye's interface or the turned eye uses.
+// The boss kill moment's color grade and ripple (boss_kill.h), drawn with
+// TurnWarp::Shock (and Look for a boss's gold echo). Its own TurnWarp, built at
+// the first kill, so never a descriptor an eye's interface or the turned eye uses.
 TurnWarp bossWarp;bool bossWarpTried=false;
-std::array<ComPtr<ID3D12Resource>,2> bossLookCopy;   // each eye's picture, read while the drain is drawn over it
+std::array<ComPtr<ID3D12Resource>,2> bossLookCopy;   // each eye's picture, read while the grade is drawn over it
 bool BossLookWanted() {
     if(!bossKillOn.load()||panelMode)return false;
     std::lock_guard lock(bossMutex);
     const auto now=GetTickCount64();
-    return bossMoment.ok&&now>=bossMoment.at&&float(now-bossMoment.at)*.001f<bosskill::Style(bossMoment.tier).duration;
+    return bossMoment.ok&&now>=bossMoment.at&&float(now-bossMoment.at)*.001f<bosskill::LengthS(bossMoment.tier);
 }
-// target in `state` (and left so): an eye's picture, UNORM-compatible.
+// target in `state` (and left so): an eye's picture, UNORM-compatible. The
+// kill's grade (a little more saturated, bosskill::GradeAt) and its ripple
+// (bosskill::TierShockAt) in one Shock pass, at the kill's tier; a boss's
+// second heartbeat's gold echo first, in the Look pass.
 bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,D3D12_RESOURCE_STATES state) {
     if(!BossLookWanted())return false;
     BossMoment m;{std::lock_guard lock(bossMutex);m=bossMoment;}
     const auto now=GetTickCount64();
     if(now<m.at)return false;
     const float elapsed=float(now-m.at)*.001f;
-    const bool waveOnly=m.tier!=bosskill::Tier::Boss;
-    const float drain=waveOnly?0.f:bosskill::DrainAt(elapsed);
-    const auto wave=waveOnly?bosskill::EliteShockAt(elapsed,m.tier):bosskill::ShockAt(elapsed);
-    if(waveOnly?wave.light<=0:drain<=0)return false;
+    const float grade=bosskill::GradeAt(elapsed,m.tier);
+    const auto wave=bosskill::TierShockAt(elapsed,m.tier);
+    if(!(grade>0)&&!(wave.light+wave.bend>0))return false;
     if(!bossWarpTried) {
         bossWarpTried=true;
-        if(!bossWarp.Initialize(device.Get(),turnFormat,nullptr)||!bossWarp.LookReady())
-            Say("Frame boss kill: no color drain (its shader did not build); the sound and the heartbeats still play");
+        if(!bossWarp.Initialize(device.Get(),turnFormat,nullptr)||!bossWarp.ShockReady())
+            Say("Frame boss kill: no color grade or ripple (its shader did not build); the sound and the heartbeats still play");
     }
-    if(waveOnly?!bossWarp.ShockReady():!bossWarp.LookReady())return false;
-    std::array<float,TurnWarp::LookConstants> k{};
-    k[0]=drain;   // amount.x; no spotlight (amount.y 0): nothing darkens round the boss
+    if(!bossWarp.ShockReady())return false;
     const auto& f=views[eye&1].fov;
-    k[8]=std::tan(f.angleRight)-std::tan(f.angleLeft);k[9]=std::tan(f.angleUp)-std::tan(f.angleDown);
-    if(!(k[8]>0&&k[9]>0))return false;
-    // The boss in its own colors: its place on the server's grid, on the hero's floor, in this eye.
+    const float spanX=std::tan(f.angleRight)-std::tan(f.angleLeft),spanY=std::tan(f.angleUp)-std::tan(f.angleDown);
+    if(!(spanX>0&&spanY>0))return false;
+    // Where the kill is in this eye: its place on the server's grid, on the hero's floor.
     const auto& w=viewWorld[eye&1];const float upm=stageWorld.upm;float u=0,v=0,depth=0;
-    if(w.ok&&upm>=1&&upm<=12&&bosskill::EyeUv(w.at,w.turn,{f.angleLeft,f.angleRight,f.angleDown,f.angleUp},
-                                              bosskill::PoolCentre(m.x,m.z,w.hero.y,upm),u,v,depth))
-        {k[2]=1;k[4]=u;k[5]=v;k[6]=bosskill::PoolM*upm/depth;}
-    if(waveOnly&&!k[2])return false;
-    // Second heartbeat: a gold echo in the existing color pass, with no second distortion.
-    const auto echo=bosskill::ShockAt(elapsed-bosskill::BeatLeadS-60.f/bosskill::BeatBpm);
-    if(k[2]>0&&echo.light>0) {
-        k[10]=echo.radiusM/bosskill::PoolM;
-        k[11]=echo.light*.55f;
+    const bool placed=w.ok&&upm>=1&&upm<=12&&bosskill::EyeUv(w.at,w.turn,{f.angleLeft,f.angleRight,f.angleDown,f.angleUp},
+                                                             bosskill::PoolCentre(m.x,m.z,w.hero.y,upm),u,v,depth);
+    // A boss's second heartbeat: a gold echo in the Look pass (nothing else of Look: no drain, no spotlight).
+    std::array<float,TurnWarp::LookConstants> k{};
+    const auto echo=m.tier==bosskill::Tier::Boss?bosskill::ShockAt(elapsed-bosskill::BeatLeadS-60.f/bosskill::BeatBpm):bosskill::Wave{};
+    const bool echoed=placed&&echo.light>0&&bossWarp.LookReady();
+    if(echoed) {
+        k[2]=1;k[4]=u;k[5]=v;k[6]=bosskill::PoolM*upm/depth;k[8]=spanX;k[9]=spanY;
+        k[10]=echo.radiusM/bosskill::PoolM;k[11]=echo.light*.55f;
     }
     const auto desc=target->GetDesc();
     auto& copy=bossLookCopy[eye&1];
@@ -9331,7 +9330,7 @@ bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,
     if(!copy) {
         D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
         auto d=desc;d.Alignment=0;d.Flags=D3D12_RESOURCE_FLAG_NONE;d.MipLevels=1;d.DepthOrArraySize=1;
-        if(!Hr(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(&copy)),"create boss kill drain copy"))return false;
+        if(!Hr(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(&copy)),"create boss kill grade copy"))return false;
     }
     D3D12_RESOURCE_BARRIER b[2]{};
     for(auto& x:b){x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;x.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;}
@@ -9342,33 +9341,29 @@ bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,
     b[0].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;b[0].Transition.StateAfter=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     b[1].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_SOURCE;b[1].Transition.StateAfter=D3D12_RESOURCE_STATE_RENDER_TARGET;
     list->ResourceBarrier(2,b);
-    const bool drawn=waveOnly||bossWarp.Look(device.Get(),list,copy.Get(),target,k,(eye&1)*2+int(frameSerial&1));
-    // The shockwave over the drained picture: a ring of light spreading from the boss, the picture
-    // bent a little across it (bosskill::ShockAt). The drained picture is copied again to be read.
-    if(drawn&&k[2]>0&&wave.light+wave.bend>0&&bossWarp.ShockReady()) {
-        std::array<float,TurnWarp::ShockConstants> q{};
-        q[0]=k[4];q[1]=k[5];q[2]=wave.radiusM*upm/depth;q[3]=wave.widthM*upm/depth;
-        q[4]=k[8];q[5]=k[9];q[6]=wave.light;q[7]=wave.bend;
-        q[8]=bosskill::ShockTint[0];q[9]=bosskill::ShockTint[1];q[10]=bosskill::ShockTint[2];
-        if(!waveOnly) {
-            D3D12_RESOURCE_BARRIER again[2]{b[0],b[1]};
-            again[0].Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;again[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
-            again[1].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;again[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
-            list->ResourceBarrier(2,again);
-            list->CopyResource(copy.Get(),target);
-            for(auto& x:again)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
-            list->ResourceBarrier(2,again);
-        }
-        static bool shockTold=false;
-        if(bossWarp.Shock(device.Get(),list,copy.Get(),target,q,(eye&1)*2+int(frameSerial&1))&&!shockTold)
-            {shockTold=true;Say("Frame boss kill: the shockwave drawn over each eye (first frame)");}
+    if(echoed&&bossWarp.Look(device.Get(),list,copy.Get(),target,k,(eye&1)*2+int(frameSerial&1))) {
+        // The echoed picture is copied again for the Shock pass to read.
+        D3D12_RESOURCE_BARRIER again[2]{b[0],b[1]};
+        again[0].Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;again[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
+        again[1].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;again[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+        list->ResourceBarrier(2,again);
+        list->CopyResource(copy.Get(),target);
+        for(auto& x:again)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
+        list->ResourceBarrier(2,again);
     }
+    // The grade over the whole picture, the ripple round the kill (none when it is not in this eye).
+    std::array<float,TurnWarp::ShockConstants> q{};
+    q[0]=placed?u:-100.f;q[1]=placed?v:-100.f;
+    q[2]=placed?wave.radiusM*upm/depth:0.f;q[3]=placed?std::max(wave.widthM*upm/depth,1e-4f):1e-4f;
+    q[4]=spanX;q[5]=spanY;q[6]=placed?wave.light:0.f;q[7]=placed?wave.bend:0.f;
+    q[8]=bosskill::ShockTint[0];q[9]=bosskill::ShockTint[1];q[10]=bosskill::ShockTint[2];q[11]=grade;
+    const bool drawn=bossWarp.Shock(device.Get(),list,copy.Get(),target,q,(eye&1)*2+int(frameSerial&1));
     if(state!=D3D12_RESOURCE_STATE_RENDER_TARGET) {
         b[1].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;b[1].Transition.StateAfter=state;
         list->ResourceBarrier(1,&b[1]);
     }
     static bool told=false;
-    if(!waveOnly&&drawn&&!told){told=true;Say("Frame boss kill: the color drain drawn over each eye (first frame)");}
+    if(drawn&&!told){told=true;Say("Frame boss kill: the kill's color grade and ripple drawn over each eye (first frame)");}
     return drawn;
 }
 // The eye not drawn this frame, turned from its kept image to this frame's
@@ -9447,7 +9442,7 @@ bool TurnEye(int i) {
     ID3D12Resource* image=e.images[e.index].texture;
     const bool plate=DeathPlateWanted();   // the killer's plate goes over the turned eye too
     const bool look=DeathLookWanted();     // and the death screen's look under it
-    const bool bossLook=BossLookWanted();   // and the boss kill moment's drain
+    const bool bossLook=BossLookWanted();   // and the kill's grade and ripple
     const bool layered=(layerKept[i]||plate||look||bossLook)&&TurnTarget(image);
     turnWarp.Sharpen(turnsSharp.load());turnWarp.Fill(turnsFill.load());turnWarp.Rims(turnsRims.load());
     const bool turned=turnWarp.Render(device.Get(),e.commands.Get(),turnImages[i].Get(),layered?turnTarget.Get():image,h,i,moving,fromDrawn);
@@ -9868,7 +9863,7 @@ bool Copy(ID3D12Resource* src,Eye& e,reshade::api::command_queue* rq) {
     if(keepDepth&&turnDepths[eye].ok)KeepEffects(e.commands.Get(),int(eye));else turnWarp.ForgetEffects(int(eye));
     // The death screen's look, on the world only: under the game's interface and the killer's plate.
     if(deathMenuMode)LayDeathLook(e.commands.Get(),src,int(eye),D3D12_RESOURCE_STATE_COPY_SOURCE);
-    // The boss kill moment's drain, on the world only: after the picture is kept (TurnEye drains the
+    // The kill's grade and ripple, on the world only: after the picture is kept (TurnEye grades the
     // turned eye itself) and under the game's interface.
     LayBossLook(e.commands.Get(),src,int(eye),D3D12_RESOURCE_STATE_COPY_SOURCE);
     // By turns the game's interface was taken out of its picture: laid back as
@@ -12773,14 +12768,15 @@ void ConfigureBossKill(bool on) {
     if(bossKillOn.exchange(on)!=on||!on)Say(on?"Frame boss kill: on":"Frame boss kill: off ([gameplay] boss_kill_moment=0)");
 }
 void BossKilled(uint32_t unitId,uint32_t classId,float gridX,float gridZ,bosskill::Tier tier) {
-    const bool waveOnly=tier!=bosskill::Tier::Boss;
+    const bool waveOnly=tier!=bosskill::Tier::Boss;   // super uniques and uniques: the grade and the ripple only
+    if(!bosskill::Counts(tier))return;                 // champions: nothing
     if(!bossKillOn.load()||!std::isfinite(gridX)||!std::isfinite(gridZ))return;
     const auto now=GetTickCount64();
     {
         std::lock_guard lock(bossMutex);
         // A stronger kill takes priority when a pack falls together.
         if(waveOnly&&tier<=bossMoment.tier&&bossMoment.ok&&now>=bossMoment.at&&
-           float(now-bossMoment.at)*.001f<bosskill::Style(bossMoment.tier).duration)return;
+           float(now-bossMoment.at)*.001f<bosskill::LengthS(bossMoment.tier))return;
         if(!bossMoments.Start(unitId,now))return;
         const uint64_t serial=bossMoment.serial+1;
         bossMoment={unitId,classId,gridX,gridZ,now,serial,true,tier};

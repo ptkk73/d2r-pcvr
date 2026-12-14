@@ -319,14 +319,14 @@ float4 Look(Pixel p):SV_Target {
 )";
 // The boss kill moment's shockwave (Shock, boss_kill.h): a ring of light
 // spreading from the boss, the picture a little bent across it as through a
-// wave of heat. Alpha is left as it was.
+// wave of heat, and the whole picture a little more saturated. Alpha is left as it was.
 constexpr char ShockShader[]=R"(
 Texture2D<float4> picture : register(t0);
 SamplerState edge : register(s0);
 cbuffer Shock : register(b0) {
     float4 ring;     // xy: its centre (uv), z: its radius, w: its half width (view tangents)
     float4 span;     // xy: the eye's view tangents across and down; z: its light 0..1; w: the bend at its crest (view tangent)
-    float4 tint;     // rgb: the light's colour
+    float4 tint;     // rgb: the light's colour; w: the whole picture's extra saturation (0: as it is, .35: chroma x 1.35)
 };
 struct Pixel {float4 position:SV_Position;float2 uv:TEXCOORD0;};
 float4 Shock(Pixel p):SV_Target {
@@ -344,7 +344,10 @@ float4 Shock(Pixel p):SV_Target {
     const float ember=exp2(-4*wake*wake)*saturate(r/max(ring.w,1e-5));
     const float3 glow=tint.rgb*band+float3(.35,.29,.2)*exp2(-18*x*x)
                      +float3(.65,.16,.025)*ember;
-    return float4(saturate(c.rgb+span.z*glow),own.a);
+    // The kill's grade: the picture a little more colorful (boss_kill.h GradeAt).
+    const float luma=dot(c.rgb,float3(.299,.587,.114));
+    const float3 graded=max(luma+(c.rgb-luma)*(1+tint.w),0);
+    return float4(saturate(graded+span.z*glow),own.a);
 }
 )";
 constexpr char EffectsShader[]=R"(
