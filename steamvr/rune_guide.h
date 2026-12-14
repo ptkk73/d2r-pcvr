@@ -22,6 +22,9 @@ inline Pointer pointer;
 inline void Point(Pointer p){std::lock_guard lock(pointerLock);pointer=p;}
 inline Pointer Laser(){std::lock_guard lock(pointerLock);return pointer;}
 inline std::atomic<bool> browsing{false},inventoryOpen{false};
+// [collection] rune_guide (vrcam.cpp, read live): 0 turns the guide off whole - no tag on a
+// hovered item, no stick click, no browser, no counting and no wishlist beams.
+inline std::atomic<bool> enabled{true};
 inline std::atomic<uint64_t> hoveredTarget{0};
 inline std::atomic<uint64_t> hoveredAt{0};
 inline std::atomic<uint64_t> groundTarget{0};

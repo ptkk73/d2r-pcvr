@@ -1102,6 +1102,11 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         session=player;classes={};stock={};next=0;guide::Publish({});guide::PublishWishes(nullptr);
     }
     if(player==InvalidPlayerHandle||!g_inventory||!g_inventory->forEachInventoryItem)return;
+    if(!guide::enabled.load()){   // [collection] rune_guide=0: nothing sampled, shown or beamed
+        if(stock.target||stock.known){stock={};guide::Publish({});guide::PublishWishes(nullptr);}
+        guide::hoveredAt.store(0);guide::groundAt.store(0);
+        return;
+    }
     if(g_pauseOpen.load()){
         guide::hoveredAt.store(0);guide::groundAt.store(0);
         if(stock.target){stock.target=0;guide::Publish({});}

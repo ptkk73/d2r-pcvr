@@ -3374,7 +3374,7 @@ void MenuPointer(const menus::Pad& controls) {
     const auto runeNow=GetTickCount64();
     {
         const bool stickDown=(controls.buttons&menus::LeftStick)!=0;
-        const bool tagUp=!runeOpen&&!runeBrowser.open&&runeNow<runeUntil&&runeReady&&!runeSource.ground&&
+        const bool tagUp=runeguide::enabled.load()&&!runeOpen&&!runeBrowser.open&&runeNow<runeUntil&&runeReady&&!runeSource.ground&&
             runeSource.Preview()&&runeSource.session==gamestate::LocalPlayer()&&spatialReady&&!gamestate::CursorItemHeld();
         if(stickDown&&!runeStickWas&&(tagUp||runeOpen||runeBrowser.open)){
             runeStickOwned=true;
@@ -10995,7 +10995,7 @@ void EndPair() {
     const auto runeTime=GetTickCount64();
     const auto runeSession=gamestate::LocalPlayer();
     const bool menuGuide=spatialMode&&SurfacePlaced()&&!journalMode&&!gamestate::CursorItemHeld();
-    const bool guideAllowed=layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
+    const bool guideAllowed=runeguide::enabled.load()&&layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
     if(!guideAllowed||!menuGuide||runeSource.session!=runeSession){
         runeBrowser.open=false;runeOpen=false;runeUntil=0;
     }

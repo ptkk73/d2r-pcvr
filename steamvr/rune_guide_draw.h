@@ -228,8 +228,10 @@ inline void Order(settings::draw::Painter& p,std::string_view names,const std::v
         if(count==6)break;
         const auto space=order.find(' ');
         const auto length=space==order.npos?order.size():space+1;
-        const auto color=!stock.known?Color::Text:remaining[n]-- > 0?Color::Ok:
-                         (plan.mask&(1u<<count))?Color::Warn:Color::Danger;
+        // The game's own colour words: white what you hold, rune orange what the
+        // Cube can make from what you hold, red (an unmet requirement) what is missing.
+        const auto color=!stock.known?Color::Quiet:remaining[n]-- > 0?Color::Text:
+                         (plan.mask&(1u<<count))?Color::Changed:Color::Danger;
         spans[count++]={order.substr(0,length),color};
         order.remove_prefix(length);
     }
@@ -245,7 +247,7 @@ inline int Missing(const std::vector<int>& sockets,const Snapshot& stock){
 }
 inline settings::draw::Color Status(int missing,bool cube=false){
     using settings::draw::Color;
-    return missing<0?Color::Text:missing==0?Color::Ok:cube?Color::Warn:missing==1?Color::Changed:Color::Danger;
+    return missing<0?Color::Quiet:missing==0?Color::Text:cube?Color::Changed:Color::Danger;
 }
 inline std::string RuneLabel(int n){
     return n?collection::RuneNames(std::string("r")+(n<10?"0":"")+std::to_string(n)):"Any rune";
@@ -271,7 +273,7 @@ inline std::vector<CubeLine> Instructions(const Page& word,const Snapshot& stock
     for(int n=2;n<=33;++n)if(const auto times=plan.runes[n]){
         auto input=qty(times*RuneCost(n),RuneLabel(n-1));
         if(n>=11)input+="  +  "+qty(times,GemLabel(n));
-        lines.push_back({input+"  ->  "+qty(times,RuneLabel(n)),Color::Warn});
+        lines.push_back({input+"  ->  "+qty(times,RuneLabel(n)),Color::Changed});
     }
     auto left=stock.counts;
     for(size_t i=0;i<word.sockets.size();++i){
@@ -285,7 +287,7 @@ inline std::vector<CubeLine> Instructions(const Page& word,const Snapshot& stock
             lines.push_back({"Upgrade chain needs "+qty(plan.shortfall[i],ingredient)+" more",Color::Quiet});
         }
     }
-    if(lines.empty())lines.push_back({"All runes owned. No upgrades needed.",Color::Ok});
+    if(lines.empty())lines.push_back({"All runes owned. No upgrades needed.",Color::Text});
     return lines;
 }
 inline std::string Progress(const Page& word,const Snapshot& stock,int missing){
@@ -314,6 +316,40 @@ inline bool Varies(std::string_view line){
         if(k!=line.npos&&(line[k]=='-'||line.substr(k,4)==" to "))return true;
     }
     return false;
+}
+
+// The guide's page, as a Horadric tome rather than an app window (owner 2026-12-14:
+// "make it feel more diablo like"): the game's warm stone under a cast-bronze frame
+// with a red gem in each corner, as the mod's own settings panel and the game's
+// panels are dressed. Content keeps 12 px clear of the frame.
+inline void Tome(settings::draw::Painter& p){
+    using namespace settings::draw;
+    p.Fill({0,0,1280,1024},Color::Ink);
+    p.Stone({12,12,1256,1000},Color::Stone,.30f);
+    p.Outline({1,1,1278,1022},Color::FrameA,2);
+    p.Outline({4,4,1272,1016},Color::FrameB,5);
+    p.Outline({8.5f,8.5f,1263,1007},Color::FrameC,3);
+    p.Outline({11,11,1258,1002},Color::FrameHi,1);
+    p.Outline({12.5f,12.5f,1255,999},Color::Ink,1.5f);
+    for(float cx:{14.f,1266.f})for(float cy:{14.f,1010.f}){
+        p.Fill({cx-12,cy-12,24,24},Color::Bronze);
+        p.Outline({cx-12,cy-12,24,24},Color::FrameHi,1.5f);
+        p.Fill({cx-6,cy-6,12,12},Color::Crimson1);
+        p.Fill({cx-6,cy-6,12,5},Color::GemTop);
+    }
+}
+// A bronze rule across the page, in place of a flat gold line.
+inline void Rule(settings::draw::Painter& p,float x0,float x1,float y){
+    using namespace settings::draw;
+    p.Line(x0,y,x1,y,Color::FrameA,3);
+    p.Line(x0,y-1.5f,x1,y-1.5f,Color::FrameHi,1);
+}
+// The legend under a list, in the same colour words as the runes.
+inline void Legend(settings::draw::Painter& p,float y,float h){
+    using namespace settings::draw;
+    p.TextFit("White   =   held",TextStyle::Strong,{24,y,410,h},Color::Text,Align::Center);
+    p.TextFit("Orange   =   the Cube can make it",TextStyle::Strong,{434,y,412,h},Color::Changed,Align::Center);
+    p.TextFit("Red   =   missing",TextStyle::Strong,{846,y,410,h},Color::Danger,Align::Center);
 }
 
 // The same layout drives laser hit testing and the background painter.
@@ -358,24 +394,27 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
     if(detail)state.page=pos/PerPage;
     else state.cubePage=-1;
     if(!painter)state.hover=0;
-    auto button=[&](int id,RectF r,const std::string& label,bool enabled=true){
+    // Controls are the game's chamfered sockets (crimson when chosen, as a picked tab);
+    // a runeword card is a recess like a stash cell, its rim lit under the laser.
+    auto button=[&](int id,RectF r,const std::string& label,bool enabled=true,bool chosen=false){
         if(!painter&&enabled&&x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h)state.hover=id;
         if(painter){
-            const bool lit=state.hover==id;
-            painter->Fill(r,lit?Color::Gold:Color::StashNiche);
-            painter->TextFit(label,TextStyle::Strong,{r.x+8,r.y,r.w-16,r.h},
-                !enabled?Color::Quiet:lit?Color::StashNiche:Color::Gold,Align::Center);
+            ControlState s;
+            s.pointed=state.hover==id;s.chosen=chosen;s.disabled=!enabled;
+            if(label.empty()){
+                painter->Fill(r,s.pointed?Color::Slab:Color::StashNiche,.9f);
+                painter->Outline(r,s.pointed?Color::RingHi:Color::Bronze,s.pointed?2.f:1.f);
+            }else painter->Socket(r,label,s);
         }
         return !painter&&click&&state.hover==id;
     };
     if(painter){
-        painter->Fill({0,0,1280,1024},Color::Gold);
-        painter->Stone({4,4,1272,1016},Color::StashStone,.28f);
+        Tome(*painter);
         painter->TextFit(detail?book[state.entry].name:state.picker?"Choose a rune":"Runewords",
             TextStyle::Title,{32,16,545,76},Color::Gold);
         painter->TextFit(stock.pinned.saveFailed?"Could not save pins":!stock.known?"Inventory and stash counts unavailable":
             detail&&state.cubePage>=0?"Use one recipe per transmutation. Quantities below are totals.":
-            "Inventory + stash   /   Green = owned    Yellow = cube upgrade    Red = missing",
+            "Inventory, Cube and stash   /   White = held    Orange = the Cube can make it    Red = missing",
             TextStyle::Value,{32,94,1216,46},stock.known&&!stock.pinned.saveFailed?Color::Text:Color::Warn);
     }
     if(button(1,{1010,18,240,74},detail||state.picker?"Back to list":"Close")){
@@ -386,8 +425,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
     }
     if(state.picker){
         for(int n=0;n<=33;++n){
-            if(button(50+n,{30.f+204*(n%6),162.f+122*(n/6),194,108},
-                      (state.rune==n?"[x] ":"")+RuneLabel(n))){
+            if(button(50+n,{30.f+204*(n%6),162.f+122*(n/6),194,108},RuneLabel(n),true,state.rune==n)){
                 state.rune=n;state.picker=false;state.page=0;return;
             }
         }
@@ -401,7 +439,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
         }
     }else{
         auto check=[&](int id,RectF box,const std::string& label,bool value,bool available=true){
-            return button(id,box,(value?"[x] ":"[ ] ")+label,available||value);
+            return button(id,box,label,available||value,value);
         };
         if(button(2,{590,18,400,74},"Reset filters")){
             const auto level=state.level;state={};state.open=true;state.level=level;return;
@@ -450,7 +488,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
             const int i=state.cubePage*per+j;
             if(i>=int(lines.size()))break;
             const float top=280.f+65*j;
-            painter->Fill({30,top,1220,60},Color::StashNiche);
+            painter->Fill({30,top,1220,60},Color::StashNiche,.9f);
             painter->TextFit(lines[i].text,TextStyle::Value,{50,top,1180,60},lines[i].color);
         }
         painter->TextFit("Runes already needed for this word are reserved.",TextStyle::Small,
@@ -471,25 +509,23 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
         if(!painter)return;
         const auto& word=book[state.entry];
         painter->TextFit("Level "+std::to_string(word.level)+"   /   "+std::to_string(word.sockets.size())+
-            " sockets   /   "+word.bases+(word.ladder.empty()?"":"   /   "+word.ladder),TextStyle::Strong,{36,144,1208,50},Color::Gold);
+            " sockets   /   "+word.bases+(word.ladder.empty()?"":"   /   "+word.ladder),TextStyle::Strong,{36,144,1208,50},Color::Text);
         Order(*painter,word.order,word.sockets,stock,{36,194,888,52});
         painter->TextFit(Progress(word,stock,missing[state.entry]),TextStyle::Strong,
             {930,194,314,52},Status(missing[state.entry],cube[state.entry]),Align::Trailing);
         float at=250,step=std::min(48.f,560.f/std::max(1,int(word.stats.size()+word.bonuses.size())));
-        auto section=[&](const char* title,const std::vector<std::string>& lines,Color color,bool rolls){
-            painter->TextFit(title,TextStyle::Strong,{36,at,1208,48},Color::Gold);
-            // Rolled bonuses read in unique gold against the fixed magic blue, so
-            // the lines worth rerolling for stand out without another panel.
-            if(rolls&&std::any_of(lines.begin(),lines.end(),[](const std::string& l){return Varies(l);}))
-                painter->TextFit("Gold   =   rolled when made",TextStyle::Small,{644,at,600,48},Color::Quiet,Align::Trailing);
+        // As the game's own tooltip: every bonus in magic blue, a rolled one with its
+        // range in brackets, as Ctrl shows it; headings between bronze rules.
+        auto section=[&](const char* title,const std::vector<std::string>& lines){
+            painter->SectionHeading({36,at,1208,48},title);
             at+=48;
             for(const auto& line:lines){
-                painter->TextFit(line,TextStyle::Value,{46,at,1188,step},rolls&&Varies(line)?Color::GoldHi:color);
+                painter->TextFit(line,TextStyle::Value,{46,at,1188,step},Color::Magic,Align::Center);
                 at+=step;
             }
         };
-        section("Runeword bonuses",word.stats,Color::Magic,true);
-        section("Additional socket bonuses",word.bonuses,Color::Text,false);
+        section("Runeword bonuses",word.stats);
+        section("Socketed runes",word.bonuses);
         return;
     }
     if(rows.empty()&&painter)painter->TextFit(book.empty()?"Runeword catalog unavailable":
@@ -502,8 +538,6 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
         if(button(5+j,{u,v,608,112},"")){state.entry=i;return;}
         if(painter){
             const auto color=Status(missing[i],cube[i]);
-            painter->Fill({u+4,v+4,600,104},Color::StashNiche);
-            painter->Fill({u+4,v+4,5,104},color);
             const auto name=(stock.pinned.ids.count(word.id)?"* ":"")+word.name;
             painter->TextFit(name,TextStyle::Strong,{u+16,v+2,375,38},Color::Gold);
             painter->TextFit(Progress(word,stock,missing[i]),
@@ -535,8 +569,7 @@ inline void PaintPotential(MaybePaint p,const Recipes& words,const Snapshot& sto
     const bool cube=stock.quality==2;
     const auto category=collection::TypeNames(stock.types.substr(0,stock.types.find(' ')));
     const std::string quality=stock.quality==3?"Superior":cube?"Normal":"Low quality";
-    p.Fill({0,0,1280,1024},Color::Gold);
-    p.Stone({4,4,1272,1016},Color::StashStone,.28f);
+    if(p.p)Tome(*p.p);
     p.TextFit(category+(stock.interactive?"  /  L3 closes":"  /  Socket potential"),TextStyle::Title,{32,12,840,58},Color::Gold);
     p.TextFit(quality+(stock.itemLevel?"   /   ilvl "+std::to_string(stock.itemLevel):""),
               TextStyle::Value,{876,12,370,58},Color::Text,Align::Trailing);
@@ -551,7 +584,7 @@ inline void PaintPotential(MaybePaint p,const Recipes& words,const Snapshot& sto
                             fits("shld")?"Tal + Amn + Perfect Ruby":"Ral + Amn + Perfect Amethyst";
     p.TextFit("Cube",TextStyle::Strong,{32,130,178,48},Color::Gold);
     p.TextFit(cube?ingredients:"Unavailable for this quality. Only Larzuk can add sockets directly.",
-              TextStyle::Value,{218,130,1028,48},cube?Color::Text:Color::Warn);
+              TextStyle::Value,{218,130,1028,48},cube?Color::Text:Color::Quiet);
     // Rolls above the cap give the cap. A level-dependent drop gets a
     // separate odds column for each distinct possible cap.
     constexpr const char* odds[]={"-","16.7%","33.3%","50%","66.7%","83.3%","100%"};
@@ -606,13 +639,9 @@ inline void PaintPotential(MaybePaint p,const Recipes& words,const Snapshot& sto
         }
         y+=h+7;
     }
-    p.Line(24,944,1256,944,Color::Gold,2);
-    if(stock.known){
-        p.TextFit("Ready",TextStyle::Strong,{24,954,290,58},Color::Ok,Align::Center);
-        p.TextFit("Cube ready",TextStyle::Strong,{314,954,330,58},Color::Warn,Align::Center);
-        p.TextFit("Missing one",TextStyle::Strong,{644,954,320,58},Color::Changed,Align::Center);
-        p.TextFit("Missing 2+",TextStyle::Strong,{964,954,292,58},Color::Danger,Align::Center);
-    }else p.TextFit("Rune counts unavailable",TextStyle::Value,{32,954,1216,58},Color::Warn,Align::Center);
+    if(p.p)Rule(*p.p,24,1256,944);
+    if(stock.known){if(p.p)Legend(*p.p,954,58);}
+    else p.TextFit("Rune counts unavailable",TextStyle::Value,{32,954,1216,58},Color::Quiet,Align::Center);
 }
 
 inline std::string RollValue(const Roll& r,int value){
@@ -621,11 +650,10 @@ inline std::string RollValue(const Roll& r,int value){
 }
 inline void PaintRolls(settings::draw::Painter& p,const Evaluation& result){
     using namespace settings::draw;
-    p.Fill({0,0,1280,1024},Color::Gold);
-    p.Stone({4,4,1272,1016},Color::StashStone,.28f);
+    Tome(p);
     p.TextFit(result.name,TextStyle::Title,{34,20,840,72},Color::Gold);
     p.TextFit("Runeword rolls",TextStyle::Strong,{874,20,370,72},Color::Quiet,Align::Trailing);
-    p.Line(32,106,1248,106,Color::Gold,2);
+    Rule(p,32,1248,106);
     if(result.rolls.empty()){
         p.TextFit(result.message,TextStyle::Label,{40,410,1200,100},Color::Text,Align::Center);
         return;
@@ -642,11 +670,10 @@ inline void PaintRolls(settings::draw::Painter& p,const Evaluation& result){
         const float fraction=r.known?float(r.value-r.low)/(r.high-r.low):0.f;
         const bool perfect=r.known&&r.value==r.high;
         const auto color=!r.known?Color::Quiet:perfect?Color::GoldHi:
-                         fraction>=.75f?Color::Ok:fraction>=.4f?Color::Warn:Color::Danger;
-        p.Fill({32,y,1216,step-10},Color::StashNiche,.94f);
-        p.Fill({32,y,6,step-10},color);
+                         fraction>=.75f?Color::Gold:fraction>=.4f?Color::Text:Color::Danger;
+        p.Fill({32,y,1216,step-10},Color::StashNiche,.9f);
         const float h=step-34;
-        p.TextFit(r.label,TextStyle::Strong,{54,y,520,h},Color::Text);
+        p.TextFit(r.label,TextStyle::Strong,{54,y,520,h},Color::Magic);
         p.TextFit(r.known?RollValue(r,r.value):"N/A",TextStyle::Strong,{588,y,162,h},color,Align::Center);
         p.TextFit(RollValue(r,r.low)+" to "+RollValue(r,r.high),TextStyle::Value,
                   {756,y,310,h},Color::Quiet,Align::Center);
@@ -656,7 +683,7 @@ inline void PaintRolls(settings::draw::Painter& p,const Evaluation& result){
         if(r.known)p.Fill({56,y+h,std::max(5.f,1168*fraction),9},color);
         y+=step;
     }
-    p.Line(32,922,1248,922,Color::Gold,2);
+    Rule(p,32,1248,922);
     p.TextFit("Score within range    /    0% minimum    /    100% perfect",TextStyle::Value,
               {32,934,1216,70},Color::Quiet,Align::Center);
 }
@@ -670,14 +697,13 @@ inline void PaintHint(settings::draw::Painter& p,const Snapshot& stock){
         stock.rune?RuneLabel(stock.rune):stock.sockets?std::to_string(stock.sockets)+" sockets":type;
     const char* what=!stock.evaluation.name.empty()?"Runeword rolls":stock.rune?"Runewords with this rune":
         stock.quality?"Socket potential":"Runewords for this base";
-    p.Fill({0,0,1280,1024},Color::Gold);
-    p.Stone({10,10,1260,1004},Color::StashStone,.28f);
+    Tome(p);
     p.Fill({40,40,1200,944},Color::StashNiche,.55f);
     p.TextRgb(name,TextStyle::Title,170,{60,90,1160,260},Rgb(Color::Gold),Align::Center);
-    p.Line(140,380,1140,380,Color::Gold,4);
+    Rule(p,140,1140,380);
     p.TextRgb(what,TextStyle::Label,96,{60,420,1160,200},Rgb(Color::Text),Align::Center);
     p.TextRgb(stock.ground?"Pick it up to open the guide":"Click left stick (L3) to open",
-              TextStyle::Strong,104,{60,690,1160,220},Rgb(stock.ground?Color::Quiet:Color::Warn),Align::Center);
+              TextStyle::Strong,104,{60,690,1160,220},Rgb(stock.ground?Color::Quiet:Color::Text),Align::Center);
 }
 
 inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,std::vector<Link>* links=nullptr) {
@@ -700,16 +726,15 @@ inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,st
     const auto title=stock.sockets?
         std::to_string(stock.sockets)+" sockets   /   "+collection::TypeNames(stock.types.substr(0,stock.types.find(' '))):
         collection::RuneNames(std::string("r")+(stock.rune<10?"0":"")+std::to_string(stock.rune));
-    p.Fill({0,0,1280,1024},Color::Gold);
-    p.Stone({4,4,1272,1016},Color::StashStone,.28f);
+    if(p.p)Tome(*p.p);
     p.TextFit(title+(stock.interactive?"  /  L3 closes":"  /  Runewords"),TextStyle::Title,{32,16,810,60},Color::Gold);
     const auto total=std::to_string(rows.size());
     p.TextFit(stock.known?std::to_string(complete)+" of "+total+" complete":total+" recipes",
               TextStyle::Strong,{840,16,406,60},Color::Text,Align::Trailing);
-    p.TextFit(stock.known?(stock.interactive?"Trigger on a runeword: its bonuses   /   Green owned   Yellow cube   Red missing":
-              "Socket order   /   Green = owned    Yellow = cube upgrade    Red = missing"):"Rune counts unavailable",
-              TextStyle::Value,{32,77,1210,42},stock.known?Color::Text:Color::Warn);
-    p.Line(24,128,1256,128,Color::Gold,2);
+    p.TextFit(stock.known?(stock.interactive?"Trigger on a runeword: its bonuses   /   White held   Orange Cube   Red missing":
+              "Socket order   /   White = held    Orange = the Cube can make it    Red = missing"):"Rune counts unavailable",
+              TextStyle::Value,{32,77,1210,42},stock.known?Color::Text:Color::Quiet);
+    if(p.p)Rule(*p.p,24,1256,128);
     if(rows.empty()) {
         p.TextFit(words.empty()?"Runeword catalog unavailable":stock.sockets?"No runewords fit this base and socket count":"No recipes use this rune",
                   TextStyle::Label,{32,160,1216,64},Color::Text);
@@ -725,19 +750,14 @@ inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,st
         const auto color=Status(row.missing,row.missing>0&&Plan(word.sockets,stock).made==row.missing);
         if(links)links->push_back({{x+3,y,width-6,step-4},word.name,word.accepted});
         p.Fill({x+3,y,width-6,step-4},Color::StashNiche,.88f);
-        p.Fill({x+3,y,5,step-4},color);
         const float top=(step-4)*.5f;
-        p.TextFit(word.name,TextStyle::Strong,{x+18,y,width*.54f,top},color);
+        // The name in unique gold, as the game writes a runeword's; its state in the colour words.
+        p.TextFit(word.name,TextStyle::Strong,{x+18,y,width*.54f,top},row.missing==0?Color::Gold:color);
         p.TextFit(word.bases,TextStyle::Small,{x+width*.57f,y,width*.40f,top},Color::Quiet,Align::Trailing);
         if(p.p)Order(*p.p,word.order,word.sockets,stock,{x+18,y+top,width-36,top});
     }
-    p.Line(24,954,1256,954,Color::Gold,2);
-    if(stock.known) {
-        p.TextFit("Ready",TextStyle::Strong,{24,960,290,54},Color::Ok,Align::Center);
-        p.TextFit("Cube ready",TextStyle::Strong,{314,960,330,54},Color::Warn,Align::Center);
-        p.TextFit("Missing one",TextStyle::Strong,{644,960,320,54},Color::Changed,Align::Center);
-        p.TextFit("Missing 2+",TextStyle::Strong,{964,960,292,54},Color::Danger,Align::Center);
-    }
+    if(p.p)Rule(*p.p,24,1256,954);
+    if(stock.known&&p.p)Legend(*p.p,960,54);
 }
 inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock) {
     if(stock.hint){PaintHint(p,stock);return;}

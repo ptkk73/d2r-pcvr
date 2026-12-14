@@ -1759,6 +1759,7 @@ void LoadSettings() {
         g_set.stashDistance.store(std::clamp(IniF(L"interactions", L"stash_distance", 0.25f), -0.5f, 1.5f));
         g_set.stashWorld.store(IniB(L"interactions", L"stash_world", false));
         g_set.collectionInUi.store(IniB(L"collection", L"in_ui", true));   // the page drawn into the game's UI image (variant B)
+        framevr::runeguide::enabled.store(IniB(L"collection", L"rune_guide", true));   // the runeword guide at all
         g_set.uiShotGrips.store(IniB(L"dev", L"ui_shot_grips", false));     // both grips: a UI shot (developer's tool)
         g_set.collectionLog.store(IniB(L"dev", L"collection_log", false));  // the stash's timed diagnostic lines
         g_set.tooltipHole.store(IniB(L"collection", L"tooltip_hole", true)); // the game's tooltip shows through the page
