@@ -75,6 +75,7 @@
 #include "collection_store.h"
 #include "runeword_rolls.h"
 #include "rune_stock.h"
+#include "unit_stats.h"
 #include "rune_guide_lang.h"
 #include <filesystem>
 #include "quick_items.h"
@@ -849,6 +850,46 @@ std::string GuideTooltip(const PluginContext* ctx,ItemHandle item){
     for(char& c:out)if(c=='\n'||c=='\r')c='|';
     return out.substr(0,120);
 }
+// The stash tabs' stacks, read on the game thread (owner 2026-12-14 log: the tab
+// stones are not in the client's item list, so every one read as the SDK's 1 and
+// emptied slots - Tir, Hel - counted as held; his save holds Tal 4, Tir 0, Hel 0).
+// Native item access is only allowed there, so the UI thread asks for the tab
+// stones' handles and takes the last answer: each stone's quantity stat (70).
+struct TabStack {ItemHandle handle=InvalidItemHandle;int quantity=0;bool read=false;};
+std::mutex g_tabStackMutex;
+std::vector<TabStack> g_tabStacks;         // the last answer
+std::vector<ItemHandle> g_tabStackAsk;     // the handles to read next
+ULONGLONG g_tabStackQueuedAt=0;            // 0: nothing queued
+void __cdecl ReadNativeStack(const PluginContext*,void* native,void* out) noexcept{
+    *static_cast<int*>(out)=native?unitstats::GetStat(reinterpret_cast<uintptr_t>(native),70,0):-1;
+}
+void __cdecl ReadTabStacks(const PluginContext* ctx,void*) noexcept{
+    std::vector<ItemHandle> ask;
+    {std::lock_guard lock(g_tabStackMutex);ask.swap(g_tabStackAsk);g_tabStackQueuedAt=0;}
+    std::vector<TabStack> got;got.reserve(ask.size());
+    for(const auto handle:ask){
+        int value=-1;
+        const bool ok=g_items&&g_items->editNativeItem&&
+            g_items->editNativeItem(ctx,handle,&ReadNativeStack,&value)==Items::Result::Success&&value>=0;
+        got.push_back({handle,ok?value:0,ok});
+    }
+    std::lock_guard lock(g_tabStackMutex);g_tabStacks.swap(got);
+}
+// UI thread: queue a read of these handles (one at a time; a queue the game
+// dropped - a session change discards game work - is asked again after 2 s).
+void AskTabStacks(const PluginContext* ctx,std::vector<ItemHandle> handles){
+    if(!g_threads||!g_threads->runOnGameThread||!g_items||!g_items->editNativeItem||handles.empty())return;
+    const ULONGLONG now=GetTickCount64();
+    std::lock_guard lock(g_tabStackMutex);
+    g_tabStackAsk=std::move(handles);
+    if(g_tabStackQueuedAt&&now-g_tabStackQueuedAt<2000)return;
+    g_tabStackQueuedAt=g_threads->runOnGameThread(ctx,&ReadTabStacks,nullptr)==Threads::Result::Success?now:0;
+}
+bool TabStackOf(ItemHandle handle,int& quantity){
+    std::lock_guard lock(g_tabStackMutex);
+    for(const auto& s:g_tabStacks)if(s.handle==handle&&s.read){quantity=s.quantity;return true;}
+    return false;
+}
 void TallyStones(const PluginContext* ctx,PlayerHandle player,const RuneTally& tally,framevr::runeguide::Snapshot& stock){
     namespace catalog=framevr::collection;
     namespace rs=framevr::runeguide::stock;
@@ -859,7 +900,8 @@ void TallyStones(const PluginContext* ctx,PlayerHandle player,const RuneTally& t
     const bool listed=quickitems::ClientStacks(player,units.data(),unsigned(units.size()),unitCount);
     std::vector<rs::Stone> stones(items.size());
     std::vector<const quickitems::ClientStack*> unitOf(items.size(),nullptr);
-    std::vector<bool> stone(items.size(),false),shares(items.size(),false);
+    std::vector<bool> stone(items.size(),false),shares(items.size(),false),fromGame(items.size(),false);
+    std::vector<ItemHandle> tabHandles;
     int seen=0;
     for(size_t i=0;i<items.size();++i){
         const auto& s=items[i];
@@ -881,7 +923,13 @@ void TallyStones(const PluginContext* ctx,PlayerHandle player,const RuneTally& t
         for(unsigned u=0;listed&&u<unitCount;++u)
             if(units[u].runtimeId==s.runtimeId&&units[u].classId==s.classId){unitOf[i]=&units[u];break;}
         if(unitOf[i]){st.unitRead=true;st.quantityStat=unitOf[i]->quantityStat;}
+        else if(tab){
+            tabHandles.push_back(s.handle);
+            int quantity=0;
+            if(TabStackOf(s.handle,quantity)){st.unitRead=true;st.quantityStat=quantity;fromGame[i]=true;}
+        }
     }
+    AskTabStacks(ctx,std::move(tabHandles));
     const bool readable=rs::StacksReadable(stones);
     int counted=0;
     std::vector<int> taken(items.size(),0);
@@ -915,7 +963,7 @@ void TallyStones(const PluginContext* ctx,PlayerHandle player,const RuneTally& t
         const auto* u=unitOf[i];
         std::snprintf(line,sizeof line,"Frame runewords:   %s %s %d container=%u page=%d shared=%d body=%d x=%d y=%d qty=%d stat70=%s%d path=%d,%d id=%u%s tip=%s",
             code,stones[i].loose?"loose":"left out",taken[i],unsigned(s.container),int(s.inventoryPage),int(s.sharedStashPage),
-            int(s.bodyLocation),int(s.x),int(s.y),int(s.quantity),u?"":"none/",u?u->quantityStat:0,u?u->pathX:-1,u?u->pathY:-1,
+            int(s.bodyLocation),int(s.x),int(s.y),int(s.quantity),u?"":fromGame[i]?"game/":"none/",u?u->quantityStat:stones[i].quantityStat,u?u->pathX:-1,u?u->pathY:-1,
             unsigned(s.runtimeId),shares[i]?" (shares a cell)":"",rune?GuideTooltip(ctx,s.handle).c_str():"");
         Log(line);
     }
@@ -1169,6 +1217,9 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     const bool ground=!laser&&!g_menu.load()&&!g_stashButtons.load()&&!guide::inventoryOpen.load();
     const auto cell=laser?GuideUnderLaser(ctx,player,pointer):GuideCell{};
     const auto& direct=cell.item;
+    // Any item under the laser shows the game's own description: the open guide
+    // keeps to the other half of the menu (transport.cpp).
+    if(laser&&(direct.handle||cell.rune))guide::itemHoveredAt.store(GetTickCount64());
     const int directRune=cell.rune?cell.rune:framevr::lootbeams::RuneNumber(direct.code);
     uint64_t target=guide::Hover(now,ground);
     if(directRune)target=0x10000000u|uint32_t(directRune);
