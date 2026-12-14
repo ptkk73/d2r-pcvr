@@ -2624,7 +2624,10 @@ void __cdecl FinishMenuOpen(const PluginContext* ctx,void*) noexcept {
 }
 void __cdecl DispatchMenuToggle(const PluginContext* ctx,void*) noexcept {
     if(!g_widgets||!g_widgets->dispatchUiAction)return;
-    if(g_pauseOpen.load())return;
+    // The pause menu on its own: no tabbed menu is stacked over it. On the tabbed
+    // menu's Save and Exit tab (UISwitcher with PauseLayout inside it) the button
+    // still closes the tabbed menu below, as on every other tab.
+    if(g_pauseOpen.load()&&!g_panels.count(framevr::panels::TabbedMenu))return;
     // UISwitcher owns the selected page, ControllerOverlay, tabs, focus and
     // close lifecycle. Opening a bare inventory page bypasses that setup and
     // leaves detached pages/overlays after Back or tab changes.
