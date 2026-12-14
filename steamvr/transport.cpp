@@ -8768,6 +8768,13 @@ bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,
     if(w.ok&&upm>=1&&upm<=12&&bosskill::EyeUv(w.at,w.turn,{f.angleLeft,f.angleRight,f.angleDown,f.angleUp},
                                               bosskill::PoolCentre(m.x,m.z,w.hero.y,upm),u,v,depth))
         {k[2]=1;k[4]=u;k[5]=v;k[6]=bosskill::PoolM*upm/depth;}
+    // Second heartbeat: a gold echo in the existing color pass, with no second distortion.
+    const float elapsed=float(now-m.at)*.001f;
+    const auto echo=bosskill::ShockAt(elapsed-bosskill::BeatLeadS-60.f/bosskill::BeatBpm);
+    if(k[2]>0&&echo.light>0) {
+        k[10]=echo.radiusM/bosskill::PoolM;
+        k[11]=echo.light*.55f;
+    }
     const auto desc=target->GetDesc();
     auto& copy=bossLookCopy[eye&1];
     if(copy) {
@@ -8791,7 +8798,7 @@ bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,
     const bool drawn=bossWarp.Look(device.Get(),list,copy.Get(),target,k,(eye&1)*2+int(frameSerial&1));
     // The shockwave over the drained picture: a ring of light spreading from the boss, the picture
     // bent a little across it (bosskill::ShockAt). The drained picture is copied again to be read.
-    const auto wave=bosskill::ShockAt(float(now-m.at)*.001f);
+    const auto wave=bosskill::ShockAt(elapsed);
     if(drawn&&k[2]>0&&wave.light+wave.bend>0&&bossWarp.ShockReady()) {
         std::array<float,TurnWarp::ShockConstants> q{};
         q[0]=k[4];q[1]=k[5];q[2]=wave.radiusM*upm/depth;q[3]=wave.widthM*upm/depth;
