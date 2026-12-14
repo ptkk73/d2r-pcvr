@@ -1476,9 +1476,15 @@ const std::shared_ptr<const runeguide::Recipes>& RuneRecipes(){
     }
     return recipes;
 }
-uint64_t runeUntil=0;
-uint64_t runePointedSince=0,runeDismissedTarget=0;
-bool runeOpen=false;   // the guide was asked for with a trigger pull on its tag: Close or a five-second dwell dismisses it
+bool runeOpen=false;
+struct GuideButtons {
+    uint64_t since=0,compareUntil=0,session=0;
+    bool yDown=false,consumed=false,backHeld=false;
+} guideButtons;
+void CloseRuneGuide(){
+    runeBrowser.open=false;runeOpen=false;runePress.Reset();
+    runeguide::browsing.store(false);
+}
 // The floating map's grab hint (grab_hint.h): its glows painted into the static image this session; its sign too.
 bool grabHintReady=false,grabHintSigns=false;
 // An item let go outside the tabbed menu drops (menu_drop.h): the pad's X, the controller
@@ -1798,7 +1804,7 @@ void ClearInput() {
     gamestate::MenuMap(false);
     menuControls.Suspend();menuNavigation.Reset();nativeMenuPad={};laserClick={};statsDrag.Reset();panelinput::UseController();
     stashInput.Reset();stashShown=false;stashPad=0;
-    runePress.Reset();runeUntil=0;runeOpen=false;runeBrowser.open=false;runeguide::browsing.store(false);
+    guideButtons={};CloseRuneGuide();
     statsPress.Reset();statsShown=statsLit=false;statsPagesShown=statsPageCapture=false;menuDrop.Reset();
     handControls.Suspend();
     bodyCalibration.Suspend();
@@ -3281,12 +3287,60 @@ void ChatStep(){
 }
 // The expanded card hinges inward beside the UI. Draw and hit-test the
 // same plane, including the part outside the native menu's pointer bounds.
-XrPosef RuneCardPose(XrPosef surfacePose,bool expanded) {
+XrPosef RuneCardPose(XrPosef surfacePose) {
     const auto q=Q(surfacePose.orientation);
-    const auto turn=math::Yaw(expanded?-.45f:0.f);
+    const auto turn=math::Yaw(-.45f);
     auto offset=math::Vec{runeSpot.x,runeSpot.y,.012f};
-    if(expanded)offset=offset+math::Rotate(turn,{.5f*runeSpot.width,0,0});
+    offset=offset+math::Rotate(turn,{.5f*runeSpot.width,0,0});
     return XrPose({V(surfacePose.position)+math::Rotate(q,offset),math::Multiply(q,turn)});
+}
+// Resolve Y before native navigation can move focus away from the laser.
+// A short press is replayed as one native comparison press on release.
+void RuneGuideButtons(menus::Pad& pad,bool active){
+    auto& key=guideButtons;
+    const auto session=gamestate::LocalPlayer();
+    const bool y=(pad.buttons&menus::Y)!=0,back=(pad.buttons&menus::B)!=0;
+    const auto now=GetTickCount64();
+    if(key.session!=session){key={};key.session=session;}
+    if(!back)key.backHeld=false;
+    if(active&&back&&runeOpen){
+        CloseRuneGuide();
+        key.backHeld=true;key.consumed=true;key.compareUntil=0;
+    }
+    if(key.backHeld)pad.buttons&=uint16_t(~menus::B);
+    if(!active||!session||!runeguide::enabled.load()||gamestate::PauseOpen()||
+       journalMode||chatShown||collection::TabWanted()||gamestate::CursorItemHeld()){
+        if(y&&key.since)pad.buttons&=uint16_t(~menus::Y);
+        key.compareUntil=0;key.since=y?key.since:0;key.consumed=true;key.yDown=y;
+        return;
+    }
+    if(y&&!key.yDown){
+        // Leave Y untouched on unrelated panels. Allow a pending item read
+        // when the laser arrived less than one UI sampling interval ago.
+        if(runeOpen||runeguide::Current(session,now,false).Preview()||
+           runeguide::inventoryOpen.load()||gamestate::StashButtonsShown()||runeguide::Hover(now,false)){
+            key.since=now;key.consumed=back;key.compareUntil=0;
+        }
+    }
+    if(key.since){
+        if(!key.consumed&&now-key.since>=600){
+            if(runeOpen){CloseRuneGuide();key.consumed=true;}
+            else {
+                const auto item=runeguide::Current(session,now,false);
+                if(item.Preview()){
+                    runeSource=item;runeSource.interactive=true;
+                    runeBrowser={};runeOpen=true;key.consumed=true;
+                }
+            }
+        }
+        if(!y){
+            if(!key.consumed)key.compareUntil=now+80;
+            key.since=0;
+        }
+        pad.buttons&=uint16_t(~menus::Y);
+    }
+    if(now<key.compareUntil)pad.buttons|=menus::Y;
+    key.yDown=y;
 }
 void MenuPointer(const menus::Pad& controls) {
     nativeMenuPad={};
@@ -3380,19 +3434,10 @@ void MenuPointer(const menus::Pad& controls) {
             dotPose.orientation={board.orientation.x,board.orientation.y,board.orientation.z,board.orientation.w};
         }
     }
-    // The rune guide opens only on request (owner 2026-12-13). A hovered rune, base or
-    // runeword shows a tag beside the menu; a trigger pull on the tag opens the guide, and
-    // the item's own trigger stays the game's pick-up. No controller button: the left
-    // stick click it used opens the game's Horadric Cube in the inventory too (owner
-    // 2026-12-14). Pointing at the guide for five seconds or using Close (top right)
-    // puts it away. A trigger pull on its title opens the full runeword browser (its
-    // Close comes back here).
     const auto runeNow=GetTickCount64();
-    const bool runeTagUp=runeguide::enabled.load()&&!runeOpen&&!runeBrowser.open&&runeNow<runeUntil&&runeReady&&!runeSource.ground&&
-        runeSource.Preview()&&runeSource.session==gamestate::LocalPlayer()&&spatialReady&&!gamestate::CursorItemHeld();
-    const bool runeShown=runeBrowser.open||(runeOpen&&runeReady)||runeTagUp;
+    const bool runeShown=runeOpen&&runeReady;
     math::PanelHit cardHit{};
-    const auto cardPose=RuneCardPose(surfacePose,runeOpen||runeBrowser.open);
+    const auto cardPose=RuneCardPose(surfacePose);
     const bool insideRune=!gamestate::PauseOpen()&&spatialReady&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
         !journalMode&&!chatShown&&!collection::TabWanted()&&!gamestate::CursorItemHeld()&&
         runeShown&&runeSource.session==gamestate::LocalPlayer()&&
@@ -3411,20 +3456,12 @@ void MenuPointer(const menus::Pad& controls) {
     const float runeX=insideRune?1280.f*cardHit.u:-1.f;
     const bool runeTap=runePress.Step(insideRune,pressed,runeNow);
     const bool runeOwns=insideRune||runePress.Held();
-    if(insideRune&&runeTagUp)runeUntil=runeNow+1200;
-    if(!insideRune||pressed)runePointedSince=0;
-    else if(!runePointedSince)runePointedSince=runeNow;
-    if(runePointedSince&&runeNow-runePointedSince>=5000){
-        runeDismissedTarget=runeSource.target;
-        runeBrowser.open=false;runeOpen=false;runeUntil=0;runePointedSince=0;
-    }else if(runeTagUp&&runeTap){
-        runeOpen=true;runeUntil=0;Say("Frame runewords: guide opened (trigger on the tag)");
-    }else if(runeBrowser.open){
+    if(runeBrowser.open){
         runeBrowser.level=interactionInput.snapshot.experience.level;
         const float x=runeX;
         runeguide::Browse(*runeBook,runeBrowser,runeSource,nullptr,x,runeY,runeTap);
     }else if(runeOpen&&runeTap&&runeguide::OnClose(runeX,runeY)){
-        runeOpen=false;runeUntil=0;Say("Frame runewords: guide put away (its Close)");
+        CloseRuneGuide();
     }else if(runeOpen&&runeTap){
         // The title opens the browser's list; a runeword named on the page opens its own
         // page there (bonuses with their ranges, sockets, cube plan). Close comes back here.
@@ -5985,8 +6022,9 @@ void Input() {
             else Say(queued?"Frame leather: put away over the left shoulder":"Frame leather: put away over the left shoulder - the game's UI thread refused");
         }
     } else leatherStow.Reset();
+    RuneGuideButtons(controls,!settingsOwned&&!settingsChord&&focused&&spatialMode&&SurfacePlaced()&&!mouseDown&&!rightMouseDown);
     if(!settingsOwned&&!settingsChord)MenuPointer(laserPad(controls));
-    else {runeUntil=0;runePress.Reset();stashInput.Reset();stashShown=false;stashPad=0;menuDrop.Reset();statsDrag.Reset();nativeMenuPad={};menuNavigation.Reset();panelinput::UseController();pointerVisible=pointerHit=false;triggerWasDown=UiFloat(trigger,0)>.2f;cancelWasDown=Bool(secondary,0);}
+    else {runePress.Reset();stashInput.Reset();stashShown=false;stashPad=0;menuDrop.Reset();statsDrag.Reset();nativeMenuPad={};menuNavigation.Reset();panelinput::UseController();pointerVisible=pointerHit=false;triggerWasDown=UiFloat(trigger,0)>.2f;cancelWasDown=Bool(secondary,0);}
     // The native Back went to the game above; one it leaves unanswered closes the menu (leather::Back).
     if(leatherBack.Step(leatherMode&&!settingsOwned&&!settingsChord,(controls.buttons&menus::B)!=0,mouseDown||rightMouseDown,
                         gamestate::PanelChanges(),GetTickCount64())&&gamestate::CloseLeatherMenu())
@@ -11019,66 +11057,32 @@ void EndPair() {
         collectionPaintRequest=0;collectionImageReady=false;
     }
     static runeguide::Snapshot requestedGuide;
-    const bool groundGuide=headSpace&&!spatialMode&&!panelMode&&!blackMenu&&inWorld&&inWorld()&&
-        !interactionOutput.wheel&&!bodyCalibration.Active()&&!campfirePointer.load()&&!gamestate::MenuOpen();
     static runeguide::Browser requestedBrowser;
     const auto runeTime=GetTickCount64();
     const auto runeSession=gamestate::LocalPlayer();
     const bool menuGuide=spatialMode&&SurfacePlaced()&&!journalMode&&!gamestate::CursorItemHeld();
     const bool guideAllowed=runeguide::enabled.load()&&layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
     if(!guideAllowed||!menuGuide||runeSource.session!=runeSession){
-        runeDismissedTarget=0;
-        runeBrowser.open=false;runeOpen=false;runeUntil=0;runePointedSince=0;
+        CloseRuneGuide();
     }
     const bool browsing=runeBrowser.open;
     runeguide::browsing.store(browsing||runeOpen);   // keeps the rune counts fresh while it is open
     runeguide::Snapshot guide;
-    static uint64_t hoverTarget=0,hoverSince=0;
     if(browsing||runeOpen){
         const auto stock=runeguide::Stock(runeSession);
         runeSource.counts=stock.counts;runeSource.gems=stock.gems;
         runeSource.known=stock.known;runeSource.pinned=stock.pinned;
-        runeSource.hint=false;runeSource.interactive=true;
+        runeSource.interactive=true;
         guide=runeSource;
         const auto size=UiSurfaceSize();
         const float band=std::min(size.height,size.width*9.f/16.f);
         const float width=1.18f*band;
         // x is the hinge, outside even the widest native comparison popup.
         runeSpot={.52f*size.width,.5f*(size.height-band),width,width*.8f};
-        hoverTarget=0;
-    }else if(guideAllowed&&(groundGuide||menuGuide)){
-        const auto current=runeguide::Current(runeSession,runeTime,groundGuide);
-        if(current.target!=runeDismissedTarget)runeDismissedTarget=0;
-        if(menuGuide&&current.Preview()&&!runeDismissedTarget){
-            // The tag waits for a short rest on the item, so a laser sweeping the grid
-            // never trips over tags left below the items it crossed.
-            if(current.target!=hoverTarget){hoverTarget=current.target;hoverSince=runeTime;}
-            if(runeTime-hoverSince>=5450&&!runePointedSince){
-                runeDismissedTarget=current.target;
-                runeUntil=0;
-            }else if(runeTime-hoverSince>=450){
-                if(current.target!=runeSource.target||!runeUntil){
-                    // Stay outside native item descriptions, level with the selected row.
-                    const auto size=UiSurfaceSize();
-                    const float w=.17f*size.width,h=w*.8f;
-                    const float y=std::clamp((.5f-uiCursorV)*size.height,
-                                             -.5f*size.height+.5f*h,.5f*size.height-.5f*h);
-                    runeSpot={.52f*size.width+.5f*w,y,w,h};
-                }
-                guide=current;guide.hint=true;guide.interactive=true;
-                runeSource=guide;runeUntil=runeTime+1800;
-            }else if(current.target==runeSource.target&&runeTime<runeUntil)guide=runeSource;
-            else runeUntil=0;
-        }else{
-            hoverTarget=0;
-            if(menuGuide&&runeTime<runeUntil)guide=runeSource;
-            else if(groundGuide&&current.Preview()){guide=current;guide.hint=true;guide.ground=true;}
-        }
     }
     const auto browser=browsing?runeBrowser:runeguide::Browser{};
     if(collectionOpen!=collectionWasOpen||browser.open!=requestedBrowser.open||
-       guide.session!=requestedGuide.session||guide.target!=requestedGuide.target||guide.Preview()!=requestedGuide.Preview()||
-       guide.hint!=requestedGuide.hint){
+       guide.session!=requestedGuide.session||guide.target!=requestedGuide.target||guide.Preview()!=requestedGuide.Preview()){
         runeRequest=0;
         runeReady=false;
         requestedGuide=guide;requestedBrowser=browser;
@@ -11154,23 +11158,16 @@ void EndPair() {
         collectionWasOnScreen=collectionOnScreen;
     }
     if(guide.Preview()&&runeReady&&!runePending&&count<contentLimit) {
-        if(groundGuide) {
-            // Floor items only get the tag: there is no laser to pull on a head-fixed card.
-            motionQuad(collectionPanel,XrPose({{.30f,.02f,-.89f},math::Yaw(-.38f)}),
-                       .2f,.16f,Rect(panelatlas::Collection),sharedChain);
-            collectionPanel.space=headSpace;
-        } else {
-            motionQuad(collectionPanel,RuneCardPose(UiSurfacePose(),browsing||runeOpen),runeSpot.width,runeSpot.height,
-                       Rect(panelatlas::Collection),sharedChain);
-        }
+        motionQuad(collectionPanel,RuneCardPose(UiSurfacePose()),runeSpot.width,runeSpot.height,
+                   Rect(panelatlas::Collection),sharedChain);
     }
     if(guide.Preview()){
         static uint64_t reportAt=0;
         if(runeTime>=reportAt){
             reportAt=runeTime+3000;
             char line[192];
-            std::snprintf(line,sizeof line,"Frame runewords: %s target=%llx counts=%d paint=%llu ready=%d quad=%d layers=%u/%u",
-                groundGuide?"ground":"menu",(unsigned long long)guide.target,int(guide.known),
+            std::snprintf(line,sizeof line,"Frame runewords: menu target=%llx counts=%d paint=%llu ready=%d quad=%d layers=%u/%u",
+                (unsigned long long)guide.target,int(guide.known),
                 (unsigned long long)runeRequest,int(runeReady),int(collectionPanel.subImage.swapchain!=XR_NULL_HANDLE),count,contentLimit);
             Say(line);
         }
@@ -11381,7 +11378,7 @@ void EndPair() {
     // (each remake flashes across the view on SteamVR 2.19). Without the slot image, as before below.
     std::array<XrCompositionLayerQuad,layerslots::PlaceCount> slotQuads{};uint32_t standInCount=0;
     const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&
-        PlaceInSlots(layers,count,capacity,slotQuads,standInCount,guide.Preview()&&!groundGuide?&collectionPanel:nullptr);
+        PlaceInSlots(layers,count,capacity,slotQuads,standInCount,guide.Preview()?&collectionPanel:nullptr);
     // Else each layer at a place whose SteamVR copy has its size, stand-ins between.
     std::array<XrCompositionLayerQuad,composition::MaxPlaces> standIns{};
     if(!slotted&&!padQuads&&headSpace&&pointerChain&&count) {
@@ -12180,7 +12177,7 @@ void Shutdown(bool preserveResolution) {
 
     EndPair();ClearInput();
     runePainter.Stop();runeRequest=0;runeReady=runePending=false;
-    runeSource={};runeUntil=0;runeOpen=false;runeBrowser={};runeBook.reset();
+    runeSource={};guideButtons={};CloseRuneGuide();runeBrowser={};runeBook.reset();
     runeguide::Point({});runeguide::browsing.store(false);
     allyPainter.Stop();interactionPainter.Stop();bloodPainter.Stop();arcanePainter.Stop();glyphPainter.Stop();strainPainter.Stop();noticePainter.Stop();settingsPainter.Stop();turnCompiler.Stop();bodyStepper.Stop();bodyNow={};interaction::icons::Shutdown();
 

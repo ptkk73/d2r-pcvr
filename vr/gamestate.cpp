@@ -1208,6 +1208,34 @@ void ReadPotential(const PluginContext* ctx,PlayerHandle player,uint32_t code,bo
     }
     else if(limits[0]==limits[2]&&limits[2]==limits[4])stock.maximum=limits[0];
 }
+// Contribute to the native item text before D2R measures and places it.
+// Never build another tooltip from inside this callback.
+void __cdecl GuideDescription(const PluginContext* ctx,SharedEvents::ItemTooltipEvent* e,void*) noexcept {
+    namespace guide=framevr::runeguide;
+    if(!guide::enabled.load()||g_pauseOpen.load()||!g_items||!g_items->getItemInfo||
+       !e||e->structSize<SharedEvents::ItemTooltipEventRequiredSize||!e->text||!e->item)return;
+    Items::ItemInfo info{};info.structSize=sizeof info;
+    if(g_items->getItemInfo(ctx,e->item,&info)!=Items::Result::Success||!LooseStorage(info.container))return;
+    if(!framevr::lootbeams::RuneNumber(info.code)){
+        if(info.quality<Items::Quality::Inferior||info.quality>Items::Quality::Superior)return;
+        if(!info.socketCount&&!(info.stateFlags&0x04000000u)){
+            const auto limits=framevr::collection::SocketLimits(info.code);
+            if(!limits[0]&&!limits[2]&&!limits[4])return;
+            uint32_t maximum=0;
+            if(guideRules&&guideRules->getMaxSockets&&
+               guideRules->getMaxSockets(ctx,e->item,&maximum)==GameRules::Result::Success){
+                if(!maximum)return;
+            }else if(info.itemLevel&&!limits[info.itemLevel<=limits[1]?0:info.itemLevel<=limits[3]?2:4])return;
+        }
+    }
+    constexpr char gold[]="\xEE\x81\xBE" "4";
+    const char* hint=guide::lang::Tr("Hold Y for Runeword Guide");
+    const size_t n=std::strlen(hint);
+    if(sizeof gold+n>e->capacity)return;
+    std::memcpy(e->text,gold,sizeof gold-1);
+    std::memcpy(e->text+sizeof gold-1,hint,n+1);
+    e->length=uint32_t(sizeof gold-1+n);
+}
 void UpdateWishlist(const framevr::runeguide::Snapshot& stock,const framevr::runeguide::Pins& pins){
     namespace guide=framevr::runeguide;
     namespace catalog=framevr::collection;
@@ -1279,9 +1307,6 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
     const bool ground=!laser&&!g_menu.load()&&!g_stashButtons.load()&&!guide::inventoryOpen.load();
     const auto cell=laser?GuideUnderLaser(ctx,player,pointer):GuideCell{};
     const auto& direct=cell.item;
-    // Any item under the laser shows the game's own description: the open guide
-    // keeps to the other half of the menu (transport.cpp).
-    if(laser&&(direct.handle||cell.rune))guide::itemHoveredAt.store(GetTickCount64());
     const int directRune=cell.rune?cell.rune:framevr::lootbeams::RuneNumber(direct.code);
     uint64_t target=guide::Hover(now,ground);
     if(directRune)target=0x10000000u|uint32_t(directRune);
@@ -2018,6 +2043,18 @@ void Init(const PluginContext* ctx) {
              g_inventory ? "ok" : "MISSING", g_items ? "ok" : "MISSING", g_events ? "ok" : "MISSING");
     Log(b);
     if (g_events) {
+#ifdef D2RVR_NATIVE_OPENXR
+        SharedEvents::ItemTooltipListener hint{};
+        hint.structSize=sizeof hint;
+        hint.region=SharedEvents::ItemTooltipRegion::Description;
+        hint.position=SharedEvents::ItemTooltipPosition::Bottom;
+        hint.slot=100;
+        hint.callback=&GuideDescription;
+        SharedEvents::ListenerHandle hintHandle{};
+        if(!g_events->registerItemTooltipListener||
+           g_events->registerItemTooltipListener(ctx,&hint,&hintHandle)!=SharedEvents::Result::Success)
+            Log("gamestate: runeword tooltip registration failed");
+#endif
         SharedEvents::UiMessageListener l{};
         l.structSize = sizeof l;
         l.priority = -1000;   // after everyone: only listens
