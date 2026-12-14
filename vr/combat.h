@@ -104,7 +104,7 @@ void ConfirmParry(uint64_t swing);
 // Game thread, a server monster unit; unreadable is false.
 bool ActBoss(uintptr_t unit);
 // Its rank (guard_strain.h): normal, minion, champion, unique or act boss. Game thread.
-framevr::strain::Rank MonsterRank(uintptr_t unit);
+framevr::strain::Rank MonsterRank(uintptr_t unit,bool* superUnique=nullptr);
 // A riposte is a clean hit: no attack-rating or recovery penalty.
 // [gameplay] riposte_bonus (% extra damage on top, default 0), riposte_ms, riposte_sound_file (empty:
 // the built-in sound; else a WAV, next to the ini unless a full path).

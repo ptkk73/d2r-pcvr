@@ -1448,9 +1448,16 @@ int SetMode(uintptr_t unit,int mode) {
     // Death (mode 0) from a living mode, once: the killing blow, whoever struck it.
     if(mode==0) {
         uint32_t header[4]{};uintptr_t back=0;Vec at{};
-        if(Read(unit,header)&&header[0]==1&&header[3]!=0&&header[3]!=12&&Read(unit+0xd8,back)&&back>0x10000&&
-           framevr::bosskill::Boss(header[1],combat::ActBoss(unit))&&Position(unit,at))
-            framevr::BossKilled(header[2],header[1],at.x,at.z);
+        if(Read(unit,header)&&header[0]==1&&header[3]!=0&&header[3]!=12&&Read(unit+0xd8,back)&&back>0x10000) {
+            using framevr::strain::Rank;
+            using framevr::bosskill::Tier;
+            bool superUnique=false;
+            const auto rank=combat::MonsterRank(unit,&superUnique);
+            const bool boss=framevr::bosskill::Boss(header[1],rank==Rank::PrimeEvil);
+            if((boss||rank==Rank::Unique||rank==Rank::Champion)&&Position(unit,at))
+                framevr::BossKilled(header[2],header[1],at.x,at.z,
+                    boss?Tier::Boss:superUnique?Tier::SuperUnique:rank==Rank::Unique?Tier::Unique:Tier::Champion);
+        }
     }
     if(AttackMode(mode)&&parryReady.load(std::memory_order_relaxed)) {
         uint32_t header[3]{};uintptr_t back=0;

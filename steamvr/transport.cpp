@@ -566,7 +566,7 @@ void PlayGuardBreak() {
 // thread plays its two beats and the eye passes draw its drain.
 std::atomic<bool> bossKillOn{true};   // [gameplay] boss_kill_moment
 std::mutex bossMutex;
-struct BossMoment {uint32_t id=0,classId=0;float x=0,z=0;ULONGLONG at=0;uint64_t serial=0;bool ok=false;};
+struct BossMoment {uint32_t id=0,classId=0;float x=0,z=0;ULONGLONG at=0;uint64_t serial=0;bool ok=false;bosskill::Tier tier=bosskill::Tier::Boss;};
 BossMoment bossMoment;bosskill::Moments bossMoments;   // under bossMutex
 uint64_t bossBeatsQueued=0;   // frame thread: the moment whose beats were queued
 HeartStream bossStream;       // the beats' own stream: the low-life heartbeat never cuts them off
@@ -6501,7 +6501,7 @@ void Input() {
             bossStream.Reap();
             BossMoment boss;{std::lock_guard lock(bossMutex);boss=bossMoment;}
             const auto now=GetTickCount64();
-            if(boss.ok&&boss.serial!=bossBeatsQueued) {
+            if(boss.ok&&boss.tier==bosskill::Tier::Boss&&boss.serial!=bossBeatsQueued) {
                 bossBeatsQueued=boss.serial;
                 const float volume=(heart.volume>0?heart.volume:2.f)*combat::GameVolume();
                 const bool fresh=now>=boss.at&&now-boss.at<300;
@@ -8743,21 +8743,25 @@ bool BossLookWanted() {
     if(!bossKillOn.load()||panelMode)return false;
     std::lock_guard lock(bossMutex);
     const auto now=GetTickCount64();
-    return bossMoment.ok&&now>=bossMoment.at&&bosskill::DrainAt(float(now-bossMoment.at)*.001f)>0;
+    return bossMoment.ok&&now>=bossMoment.at&&float(now-bossMoment.at)*.001f<bosskill::Style(bossMoment.tier).duration;
 }
 // target in `state` (and left so): an eye's picture, UNORM-compatible.
 bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,D3D12_RESOURCE_STATES state) {
     if(!BossLookWanted())return false;
     BossMoment m;{std::lock_guard lock(bossMutex);m=bossMoment;}
     const auto now=GetTickCount64();
-    const float drain=now>=m.at?bosskill::DrainAt(float(now-m.at)*.001f):0.f;
-    if(!(drain>0))return false;
+    if(now<m.at)return false;
+    const float elapsed=float(now-m.at)*.001f;
+    const bool waveOnly=m.tier!=bosskill::Tier::Boss;
+    const float drain=waveOnly?0.f:bosskill::DrainAt(elapsed);
+    const auto wave=waveOnly?bosskill::EliteShockAt(elapsed,m.tier):bosskill::ShockAt(elapsed);
+    if(waveOnly?wave.light<=0:drain<=0)return false;
     if(!bossWarpTried) {
         bossWarpTried=true;
         if(!bossWarp.Initialize(device.Get(),turnFormat,nullptr)||!bossWarp.LookReady())
             Say("Frame boss kill: no color drain (its shader did not build); the sound and the heartbeats still play");
     }
-    if(!bossWarp.LookReady())return false;
+    if(waveOnly?!bossWarp.ShockReady():!bossWarp.LookReady())return false;
     std::array<float,TurnWarp::LookConstants> k{};
     k[0]=drain;   // amount.x; no spotlight (amount.y 0): nothing darkens round the boss
     const auto& f=views[eye&1].fov;
@@ -8768,8 +8772,8 @@ bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,
     if(w.ok&&upm>=1&&upm<=12&&bosskill::EyeUv(w.at,w.turn,{f.angleLeft,f.angleRight,f.angleDown,f.angleUp},
                                               bosskill::PoolCentre(m.x,m.z,w.hero.y,upm),u,v,depth))
         {k[2]=1;k[4]=u;k[5]=v;k[6]=bosskill::PoolM*upm/depth;}
+    if(waveOnly&&!k[2])return false;
     // Second heartbeat: a gold echo in the existing color pass, with no second distortion.
-    const float elapsed=float(now-m.at)*.001f;
     const auto echo=bosskill::ShockAt(elapsed-bosskill::BeatLeadS-60.f/bosskill::BeatBpm);
     if(k[2]>0&&echo.light>0) {
         k[10]=echo.radiusM/bosskill::PoolM;
@@ -8795,22 +8799,23 @@ bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,
     b[0].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;b[0].Transition.StateAfter=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     b[1].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_SOURCE;b[1].Transition.StateAfter=D3D12_RESOURCE_STATE_RENDER_TARGET;
     list->ResourceBarrier(2,b);
-    const bool drawn=bossWarp.Look(device.Get(),list,copy.Get(),target,k,(eye&1)*2+int(frameSerial&1));
+    const bool drawn=waveOnly||bossWarp.Look(device.Get(),list,copy.Get(),target,k,(eye&1)*2+int(frameSerial&1));
     // The shockwave over the drained picture: a ring of light spreading from the boss, the picture
     // bent a little across it (bosskill::ShockAt). The drained picture is copied again to be read.
-    const auto wave=bosskill::ShockAt(elapsed);
     if(drawn&&k[2]>0&&wave.light+wave.bend>0&&bossWarp.ShockReady()) {
         std::array<float,TurnWarp::ShockConstants> q{};
         q[0]=k[4];q[1]=k[5];q[2]=wave.radiusM*upm/depth;q[3]=wave.widthM*upm/depth;
         q[4]=k[8];q[5]=k[9];q[6]=wave.light;q[7]=wave.bend;
         q[8]=bosskill::ShockTint[0];q[9]=bosskill::ShockTint[1];q[10]=bosskill::ShockTint[2];
-        D3D12_RESOURCE_BARRIER again[2]{b[0],b[1]};
-        again[0].Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;again[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
-        again[1].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;again[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
-        list->ResourceBarrier(2,again);
-        list->CopyResource(copy.Get(),target);
-        for(auto& x:again)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
-        list->ResourceBarrier(2,again);
+        if(!waveOnly) {
+            D3D12_RESOURCE_BARRIER again[2]{b[0],b[1]};
+            again[0].Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;again[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
+            again[1].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;again[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+            list->ResourceBarrier(2,again);
+            list->CopyResource(copy.Get(),target);
+            for(auto& x:again)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
+            list->ResourceBarrier(2,again);
+        }
         static bool shockTold=false;
         if(bossWarp.Shock(device.Get(),list,copy.Get(),target,q,(eye&1)*2+int(frameSerial&1))&&!shockTold)
             {shockTold=true;Say("Frame boss kill: the shockwave drawn over each eye (first frame)");}
@@ -8820,7 +8825,7 @@ bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,
         list->ResourceBarrier(1,&b[1]);
     }
     static bool told=false;
-    if(drawn&&!told){told=true;Say("Frame boss kill: the color drain drawn over each eye (first frame)");}
+    if(!waveOnly&&drawn&&!told){told=true;Say("Frame boss kill: the color drain drawn over each eye (first frame)");}
     return drawn;
 }
 // The eye not drawn this frame, turned from its kept image to this frame's
@@ -11836,15 +11841,20 @@ void ConfigureHeartbeat(float volume,float bpmMin,float bpmMax,float fadeSeconds
 void ConfigureBossKill(bool on) {
     if(bossKillOn.exchange(on)!=on||!on)Say(on?"Frame boss kill: on":"Frame boss kill: off ([gameplay] boss_kill_moment=0)");
 }
-void BossKilled(uint32_t unitId,uint32_t classId,float gridX,float gridZ) {
+void BossKilled(uint32_t unitId,uint32_t classId,float gridX,float gridZ,bosskill::Tier tier) {
+    const bool waveOnly=tier!=bosskill::Tier::Boss;
     if(!bossKillOn.load()||!std::isfinite(gridX)||!std::isfinite(gridZ))return;
     const auto now=GetTickCount64();
     {
         std::lock_guard lock(bossMutex);
+        // A stronger kill takes priority when a pack falls together.
+        if(waveOnly&&tier<=bossMoment.tier&&bossMoment.ok&&now>=bossMoment.at&&
+           float(now-bossMoment.at)*.001f<bosskill::Style(bossMoment.tier).duration)return;
         if(!bossMoments.Start(unitId,now))return;
         const uint64_t serial=bossMoment.serial+1;
-        bossMoment={unitId,classId,gridX,gridZ,now,serial,true};
+        bossMoment={unitId,classId,gridX,gridZ,now,serial,true,tier};
     }
+    if(waveOnly)return;
     try{std::thread(DuckGameSound,now).detach();}catch(...){Say("Frame boss kill: no thread to turn the game's sound down");}
     char line[160];std::snprintf(line,sizeof line,"Frame boss kill: monster %u (class %u) fell at cell (%.1f, %.1f); the moment plays",unitId,classId,gridX*.5f,gridZ*.5f);
     Say(line);
