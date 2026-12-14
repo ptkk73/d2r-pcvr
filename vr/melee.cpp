@@ -1454,9 +1454,9 @@ int SetMode(uintptr_t unit,int mode) {
             bool superUnique=false;
             const auto rank=combat::MonsterRank(unit,&superUnique);
             const bool boss=framevr::bosskill::Boss(header[1],rank==Rank::PrimeEvil);
-            if((boss||rank==Rank::Unique||rank==Rank::Champion)&&Position(unit,at))
-                framevr::BossKilled(header[2],header[1],at.x,at.z,
-                    boss?Tier::Boss:superUnique?Tier::SuperUnique:rank==Rank::Unique?Tier::Unique:Tier::Champion);
+            // Champions and minions: no moment (bosskill::Style).
+            if((boss||rank==Rank::Unique)&&Position(unit,at))
+                framevr::BossKilled(header[2],header[1],at.x,at.z,boss?Tier::Boss:superUnique?Tier::SuperUnique:Tier::Unique);
         }
     }
     if(AttackMode(mode)&&parryReady.load(std::memory_order_relaxed)) {
