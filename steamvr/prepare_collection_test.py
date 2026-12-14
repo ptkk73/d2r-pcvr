@@ -105,7 +105,7 @@ class TestPrepareCollection(unittest.TestCase):
         start = next(index for index, line in enumerate(text) if line.startswith('# category'))
         header = text[start][2:].split('\t')
         self.assertEqual(header, ['category', 'code', 'recordId', 'name', 'level', 'type', 'extra', 'base', 'stats',
-                                  'nameId', 'hands', 'bonus'])
+                                  'nameId', 'hands', 'bonus', 'ladder'])
         rows = [dict(zip(header, line.split('\t'))) for line in text[start + 1:] if line.strip()]
         self.assertEqual(len([row for row in rows if row['category'] == 'uniques']), 3)
         self.assertEqual(len([row for row in rows if row['category'] == 'runewords']), 2)

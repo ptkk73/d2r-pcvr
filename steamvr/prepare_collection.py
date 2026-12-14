@@ -198,6 +198,19 @@ RUNEWORD_SPLITS = {
 }
 
 
+def ladder(row):
+    """A runeword's ladder terms from runes.txt (owner 2026-12-14: the guide shows them): "first-last" seasons,
+    then ",no-ladder" when it can no longer be made on ladder and ",no-nonladder" when only on ladder; '' when
+    the row names neither."""
+    first, last = cell(row, 'firstLadderSeason'), cell(row, 'lastLadderSeason')
+    text = (first + ('-' + last if last and last != first else '')) if first else ''
+    if cell(row, 'disallowCraftingInLadder') == '1':
+        text += ',no-ladder'
+    if cell(row, 'disallowCraftingInNonLadder') == '1':
+        text += ',no-nonladder'
+    return text
+
+
 def split_runewords(entries):
     """Each RUNEWORD_SPLITS runeword as two cards, one per kind, in the order given."""
     out = []
@@ -377,6 +390,7 @@ def build(read, strings=None, skill_names=None, names=None):
             'base': ' '.join(cell(row, 'itype%d' % n) for n in range(1, 7) if cell(row, 'itype%d' % n)),
             'runes': [cell(row, 'Rune%d' % n) for n in range(1, 7) if cell(row, 'Rune%d' % n)],
             'stats': stats(row, 'runeword'),
+            'ladder': ladder(row),
         })
     catalog['runewords'] = sort_entries(split_runewords(entries))
 
@@ -412,14 +426,15 @@ def write_catalog(catalog, out_dir):
     Columns: category, code, recordId, name, level, type, extra (a set's name,
     or a runeword's rune count), base (the base item's name: Shako, Cap, ...),
     stats (the tooltip's stat lines with their ranges, joined by '|'), nameId (a runeword's
-    name string id, which the game keeps on the item as prefixIds[0]; 0 for the rest).
+    name string id, which the game keeps on the item as prefixIds[0]; 0 for the rest), hands, bonus,
+    ladder (a runeword's ladder seasons and terms, see ladder(); empty for the rest).
     The slot is the entry's line number inside its category, so the order here
     is the order the panel draws.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     lines = ['# collection %d' % VERSION,
-             '# category\tcode\trecordId\tname\tlevel\ttype\textra\tbase\tstats\tnameId\thands\tbonus']
+             '# category\tcode\trecordId\tname\tlevel\ttype\textra\tbase\tstats\tnameId\thands\tbonus\tladder']
     for category in CATEGORIES:
         for entry in catalog[category]:
             extra = entry.get('setName', '') or (' '.join(entry.get('runes', [])) if entry.get('runes') else '')
@@ -427,7 +442,8 @@ def write_catalog(catalog, out_dir):
             lines.append('\t'.join((category, entry['code'].strip(), str(entry['recordId']), entry['name'],
                                     str(entry['level']), entry['type'], extra, entry.get('base', ''), stat_text,
                                     str(entry.get('nameId', 0)), str(entry.get('hands', 0)),
-                                    '|'.join(line.replace('|', '/').replace('\t', ' ') for line in entry.get('bonus', [])))))
+                                    '|'.join(line.replace('|', '/').replace('\t', ' ') for line in entry.get('bonus', [])),
+                                    entry.get('ladder', ''))))
     (out_dir / 'collection.tsv').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     return out_dir / 'collection.tsv'
 

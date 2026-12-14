@@ -11,6 +11,19 @@
 namespace framevr::runeguide {
 // The collection catalog gives the word modifiers only. Each socket also
 // contributes its own effect, including repeated copies of the same rune.
+// A runeword's ladder terms as the catalog keeps them ("3-14", "16", then ",no-ladder"
+// or ",no-nonladder": runes.txt's own columns) in words; empty when none.
+inline std::string LadderText(std::string_view raw) {
+    if(raw.empty())return {};
+    const auto comma=raw.find(',');
+    const auto seasons=raw.substr(0,comma);
+    if(seasons.empty())return raw.find("no-nonladder")!=std::string_view::npos?"Ladder only":
+        raw.find("no-ladder")!=std::string_view::npos?"No longer made on ladder":"";
+    std::string out=std::string(seasons.find('-')==std::string_view::npos?"Ladder season ":"Ladder seasons ")+std::string(seasons);
+    if(raw.find("no-ladder")!=std::string_view::npos)out+=", no longer made on ladder";
+    if(raw.find("no-nonladder")!=std::string_view::npos)out+=", ladder only";
+    return out;
+}
 inline const char* SocketBonus(int n,const std::string& type) {
     struct Effect {const char* weapon;const char* armor=nullptr;const char* shield=nullptr;};
     static constexpr Effect effects[]={
@@ -60,6 +73,7 @@ inline Book BuildBook(const collection::Library& library) {
         const auto* e=library.At(category,i);
         if(!e||e->extra.empty())continue;
         Page page{e->name,collection::TypeNames(e->base),collection::RuneNames(e->extra),e->level,e->recordId,e->base,{},{},{}};
+        page.ladder=LadderText(e->ladder);
         std::istringstream mods(e->stats),codes(e->extra);
         std::string line;
         while(std::getline(mods,line,'|')){
@@ -69,6 +83,13 @@ inline Book BuildBook(const collection::Library& library) {
             if(line.find("(0 per Level)")!=std::string::npos){
                 if(e->name=="Leaf")line="+2 Defense per character level";
                 if(e->name=="Fortitude")line="+1-1.5 Life per character level";
+            }
+            // The catalog writes an unrolled pair as "Adds 120-120 fire damage" (Faith,
+            // Steel, Venom); the game shows one number.
+            if(line.rfind("Adds ",0)==0){
+                const auto dash=line.find('-',5),end=line.find(' ',5);
+                if(dash!=std::string::npos&&end!=std::string::npos&&dash<end&&
+                   line.compare(5,dash-5,line,dash+1,end-dash-1)==0)line.erase(dash,end-dash);
             }
             if(!line.empty())page.stats.push_back(line);
         }
@@ -450,7 +471,7 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
         if(!painter)return;
         const auto& word=book[state.entry];
         painter->TextFit("Level "+std::to_string(word.level)+"   /   "+std::to_string(word.sockets.size())+
-            " sockets   /   "+word.bases,TextStyle::Strong,{36,144,1208,50},Color::Gold);
+            " sockets   /   "+word.bases+(word.ladder.empty()?"":"   /   "+word.ladder),TextStyle::Strong,{36,144,1208,50},Color::Gold);
         Order(*painter,word.order,word.sockets,stock,{36,194,888,52});
         painter->TextFit(Progress(word,stock,missing[state.entry]),TextStyle::Strong,
             {930,194,314,52},Status(missing[state.entry],cube[state.entry]),Align::Trailing);
@@ -487,8 +508,8 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
             painter->TextFit(name,TextStyle::Strong,{u+16,v+2,375,38},Color::Gold);
             painter->TextFit(Progress(word,stock,missing[i]),
                 TextStyle::Small,{u+392,v+2,198,38},color,Align::Trailing);
-            painter->TextFit("Lv "+std::to_string(word.level)+"   /   "+word.bases,TextStyle::Small,
-                {u+16,v+39,574,32},Color::Quiet);
+            painter->TextFit("Lv "+std::to_string(word.level)+"   /   "+word.bases+
+                (word.ladder.empty()?"":"   /   "+word.ladder),TextStyle::Small,{u+16,v+39,574,32},Color::Quiet);
             Order(*painter,word.order,word.sockets,stock,{u+16,v+70,580,38});
         }
     }
