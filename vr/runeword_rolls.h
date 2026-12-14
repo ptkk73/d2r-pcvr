@@ -101,6 +101,7 @@ inline Table Load(){
             if(lo<0||hi<=lo||prop==Properties().end())continue;
             const auto& p=prop->second;
             Roll r{p.label,p.suffix,lo,hi};
+            r.code=code;r.param=at("T1Param"+num);
             r.scale=code=="hp/lvl"?8:1;
             r.negative=code.starts_with("pierce-");
             uint32_t layer=0;
@@ -125,6 +126,7 @@ inline Evaluation Evaluate(const D2RL::PluginContext* ctx,const D2RL::ItemServic
     const auto* entry=library.At(category,slot);
     if(!entry)return {};
     Evaluation result{entry->name,{},{}};
+    result.record=record;
     static const Table table=Load();
     std::string key=std::to_string(record%1000)+"/";
     for(char c:entry->extra)if(c!=' ')key+=c;

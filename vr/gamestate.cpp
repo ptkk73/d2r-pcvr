@@ -74,6 +74,10 @@
 #include <D2RLPlugin/game_rules.h>
 #include "collection_store.h"
 #include "runeword_rolls.h"
+#include "rune_stock.h"
+#include "rune_guide_lang.h"
+#include <filesystem>
+#include "quick_items.h"
 #include "../steamvr/collection_view.h"
 #include <sstream>
 #include "loot_beams.h"
@@ -740,6 +744,50 @@ void ReadNoticeTexts() {
     std::lock_guard lock(noticeMutex);std::memcpy(noticeTexts,texts,sizeof texts);
 }
 
+// On the UI thread: the runeword guide's language, the game's own (rune_guide_lang.h; owner
+// 2026-12-14: "make it current language dependent"). Its text, rune_guide_text.tsv beside the
+// plugin, is read once; then a few item-runes strings in the game's language, re-read now and
+// then so a language change follows, pick the language whose texts they equal.
+void ReadGuideLanguage() {
+    namespace lang=framevr::runeguide::lang;
+    static uint64_t at=0;
+    static bool tried=false;
+    static int told=-2;
+    const auto now=GetTickCount64();
+    if(at&&now-at<5000)return;
+    at=now;
+    if(!tried){
+        tried=true;
+        HMODULE module=nullptr;
+        wchar_t path[MAX_PATH*4]{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&ReadGuideLanguage),&module);
+        GetModuleFileNameW(module,path,DWORD(std::size(path)));
+        const auto* text=lang::Load(std::filesystem::path(path).parent_path()/L"rune_guide_text.tsv");
+        char line[200];
+        std::snprintf(line,sizeof line,text?"Rune guide: game text loaded (%zu lines, %zu language probes)":
+                      "Rune guide: rune_guide_text.tsv not beside the plugin; the guide stays in English (run Setup)",
+                      text?text->lines:size_t(0),text?text->probes.size():size_t(0));
+        framevr::logging::Write(line);
+    }
+    const auto* text=lang::loaded.load();
+    if(!text||text->probes.empty()||!g_strings||!g_strings->getStringByKey)return;
+    std::vector<std::string> values;
+    for(const auto& key:text->probes){
+        char value[512]{};
+        if(g_strings->getStringByKey(g_ctx,("d2r:"+key).c_str(),value,sizeof value,nullptr)!=Localization::Result::Success)return;
+        values.emplace_back(value);
+    }
+    const int found=text->Detect(values);
+    if(found>=0)lang::current.store(found);
+    if(found!=told){
+        told=found;
+        char line[160];
+        std::snprintf(line,sizeof line,"Rune guide: language %s",found>=0?lang::Codes[found]:"not recognised; keeping the last one");
+        framevr::logging::Write(line);
+    }
+}
+
 // On the UI thread, diagnostic: which of the stash's own widgets this loader reports, and their
 // rects, while the stash is open - logged when they change. The Collection needs to know which
 // native tab is chosen (Gems / Materials / Runes have no grid) and the shared page; the loader
@@ -771,13 +819,12 @@ void ProbeStashWidgets(const PluginContext* ctx) {
 
 #ifdef D2RVR_NATIVE_OPENXR
 // Rune and gem counts take loose stones only (owner 2026-12-13: "only runes in
-// cube/inv/stash apply"). The inventory walk also hands back stones that sit in
-// sockets, the mercenary's runeword weapon's included, reported under a storage
-// page. So nothing counts on its container alone: a stone counts only when it
-// lies in a cell of its own on one of the four storage pages. A socketed stone
-// fails that (it shares its parent's cell, is off the grid, or has a body
-// location), and a stored runeword still found holding stones gives its recipe
-// back for any not already left out that way.
+// cube/inv/stash apply"). A stone counts only when it lies in a cell of its own
+// on one of the four storage pages; a socketed stone fails that (it shares its
+// parent's cell, is off the grid, or has a body location). The walk does not
+// hand back the stones inside a stored runeword at all (owner's 2026-12-14 log
+// against his save: his Stealth's Tal and Eth were never listed), so nothing is
+// taken off for stored runewords: that once cost him a real Tal.
 struct RuneTally {
     std::vector<Items::ItemInfo> items;
 };
@@ -793,78 +840,90 @@ bool SamePage(const Items::ItemInfo& a,const Items::ItemInfo& b){
     return a.container==b.container&&a.inventoryPage==b.inventoryPage&&
         (a.container!=Items::ItemContainer::SharedStash||a.sharedStashPage==b.sharedStashPage);
 }
-void TallyStones(const RuneTally& tally,framevr::runeguide::Snapshot& stock){
+// The game's own tooltip, one line, for the log only.
+std::string GuideTooltip(const PluginContext* ctx,ItemHandle item){
+    if(!g_items||!HasItemServiceField(g_items,ItemServiceTooltipFieldEnd)||!g_items->getItemTooltip)return "-";
+    static char text[4096];uint32_t needed=0;
+    if(g_items->getItemTooltip(ctx,item,text,sizeof text,&needed)!=Items::Result::Success)return "-";
+    std::string out(text);
+    for(char& c:out)if(c=='\n'||c=='\r')c='|';
+    return out.substr(0,120);
+}
+void TallyStones(const PluginContext* ctx,PlayerHandle player,const RuneTally& tally,framevr::runeguide::Snapshot& stock){
     namespace catalog=framevr::collection;
+    namespace rs=framevr::runeguide::stock;
     const auto& items=tally.items;
-    std::vector<int> coveredBy(items.size(),-1);   // which item's cell a stone shares
-    std::vector<bool> loose(items.size(),false);
-    int stones=0,counted=0;
+    // The units themselves, for the stash tabs' stacks (quick_items.cpp).
+    static std::array<quickitems::ClientStack,1024> units;
+    unsigned unitCount=0;
+    const bool listed=quickitems::ClientStacks(player,units.data(),unsigned(units.size()),unitCount);
+    std::vector<rs::Stone> stones(items.size());
+    std::vector<const quickitems::ClientStack*> unitOf(items.size(),nullptr);
+    std::vector<bool> stone(items.size(),false),shares(items.size(),false);
+    int seen=0;
     for(size_t i=0;i<items.size();++i){
         const auto& s=items[i];
         const int rune=framevr::lootbeams::RuneNumber(s.code),gem=framevr::runeguide::GemIndex(s.code);
         if(!rune&&!gem)continue;
-        ++stones;
-        // The stash's Runes tab (owner 2026-12-13 log: shared stash, no tab number,
-        // one row, a slot per stack at x 8..40): each slot is its own, with its stack.
-        const bool runeTab=s.container==Items::ItemContainer::SharedStash&&s.sharedStashPage==UINT32_MAX;
+        stone[i]=true;++seen;
+        // The stash's Gems / Materials / Runes tabs (owner 2026-12-13 log: shared
+        // stash, no tab number, one row, one unit per kind of stone in the order
+        // they arrived, its x only that order): each is its own slot.
+        const bool tab=s.container==Items::ItemContainer::SharedStash&&s.sharedStashPage==UINT32_MAX;
         bool ok=LooseStorage(s.container)&&s.bodyLocation==0&&s.socketCount==0&&
-            s.x>=0&&s.y>=0&&(runeTab?(s.y==0&&s.x<64):(s.x<16&&s.y<16));
+            s.x>=0&&s.y>=0&&(tab?(s.y==0&&s.x<64):(s.x<16&&s.y<16));
         for(size_t j=0;ok&&j<items.size();++j){
             if(j==i||!SamePage(items[j],s))continue;
-            if(runeTab?(items[j].x==s.x&&items[j].y==s.y):catalog::CoversCell(items[j],s.x,s.y)){ok=false;coveredBy[i]=int(j);}
+            if(tab?(items[j].x==s.x&&items[j].y==s.y):catalog::CoversCell(items[j],s.x,s.y)){ok=false;shares[i]=true;}
         }
-        if(!ok)continue;
-        loose[i]=true;++counted;
-        auto& count=rune?stock.counts[rune]:stock.gems[gem];
-        count+=std::min(INT_MAX-count,std::max(1,int(s.quantity)));
+        auto& st=stones[i];
+        st.loose=ok;st.advancedTab=tab;st.sdkQuantity=int(s.quantity);
+        for(unsigned u=0;listed&&u<unitCount;++u)
+            if(units[u].runtimeId==s.runtimeId&&units[u].classId==s.classId){unitOf[i]=&units[u];break;}
+        if(unitOf[i]){st.unitRead=true;st.quantityStat=unitOf[i]->quantityStat;}
     }
-    // A runeword in storage whose stones were not all caught above.
-    int returned=0;
-    const auto& library=catalog::TabLibrary();
-    constexpr auto category=catalog::Category::Runewords;
-    for(size_t j=0;j<items.size();++j){
-        const auto& w=items[j];
-        if(!w.socketedItemCount)continue;
-        const auto record=catalog::RunewordRecordOf(w);
-        if(record==UINT32_MAX)continue;
-        const auto slot=library.SlotOf(category,record);
-        const auto* entry=slot<library.Size(category)?library.At(category,slot):nullptr;
-        if(!entry)continue;
-        std::array<int,34> caught{};
-        for(size_t i=0;i<items.size();++i)
-            if(coveredBy[i]==int(j))if(const int n=framevr::lootbeams::RuneNumber(items[i].code))++caught[n];
-        std::istringstream codes(entry->extra);
-        std::string code;
-        while(codes>>code){
-            const int n=framevr::lootbeams::RuneNumber(catalog::Library::CodeOf(code));
-            if(!n)continue;
-            if(caught[n]){--caught[n];continue;}
-            if(stock.counts[n]>0){--stock.counts[n];++returned;}
-        }
+    const bool readable=rs::StacksReadable(stones);
+    int counted=0;
+    std::vector<int> taken(items.size(),0);
+    for(size_t i=0;i<items.size();++i){
+        if(!stone[i])continue;
+        const int n=rs::Count(stones[i],readable);
+        taken[i]=n;
+        if(!n)continue;
+        ++counted;
+        const int rune=framevr::lootbeams::RuneNumber(items[i].code);
+        auto& count=rune?stock.counts[rune]:stock.gems[framevr::runeguide::GemIndex(items[i].code)];
+        count+=std::min(INT_MAX-count,n);
     }
-    // What each stone looked like, whenever the picture changes: the evidence if a
-    // socketed stone ever slips through again.
+    // Whenever the picture changes: every stone, how it was read and what it gave,
+    // then the totals, so a count can be checked against the stash by eye.
     static uint64_t lastSignature=0;
-    uint64_t signature=uint64_t(stones)*1000003u+uint64_t(counted)*7919u+uint64_t(returned);
+    uint64_t signature=uint64_t(seen)*1000003u+uint64_t(counted)*7919u+uint64_t(listed)*31u+uint64_t(readable);
     for(size_t i=0;i<items.size();++i)
-        if(framevr::lootbeams::RuneNumber(items[i].code))
-            signature=signature*31+uint64_t(items[i].runtimeId)*2+uint64_t(loose[i]);
-    if(signature!=lastSignature){
-        lastSignature=signature;
-        char line[200];
-        std::snprintf(line,sizeof line,"Frame runewords: %d stones seen, %d loose counted, %d more given back for stored runewords",stones,counted,returned);
+        if(stone[i])signature=signature*31+uint64_t(items[i].runtimeId)*1009u+uint64_t(taken[i]);
+    if(signature==lastSignature)return;
+    lastSignature=signature;
+    char line[400];
+    std::snprintf(line,sizeof line,"Frame runewords: %d stones seen, %d places counted; unit list %s (%u units), tab stacks %s",
+        seen,counted,listed?"read":"unreadable",unitCount,readable?"from the quantity stat":"unreadable, SDK quantity used");
+    Log(line);
+    for(size_t i=0;i<items.size();++i){
+        if(!stone[i])continue;
+        const auto& s=items[i];
+        const int rune=framevr::lootbeams::RuneNumber(s.code);
+        char code[5]{};std::memcpy(code,&s.code,4);
+        const auto* u=unitOf[i];
+        std::snprintf(line,sizeof line,"Frame runewords:   %s %s %d container=%u page=%d shared=%d body=%d x=%d y=%d qty=%d stat70=%s%d path=%d,%d id=%u%s tip=%s",
+            code,stones[i].loose?"loose":"left out",taken[i],unsigned(s.container),int(s.inventoryPage),int(s.sharedStashPage),
+            int(s.bodyLocation),int(s.x),int(s.y),int(s.quantity),u?"":"none/",u?u->quantityStat:0,u?u->pathX:-1,u?u->pathY:-1,
+            unsigned(s.runtimeId),shares[i]?" (shares a cell)":"",rune?GuideTooltip(ctx,s.handle).c_str():"");
         Log(line);
-        for(size_t i=0;i<items.size();++i){
-            const auto& s=items[i];
-            const int rune=framevr::lootbeams::RuneNumber(s.code);
-            if(!rune)continue;
-            std::snprintf(line,sizeof line,"Frame runewords:   r%02d %s container=%u page=%d shared=%u body=%d x=%d y=%d qty=%d flags=%x state=%x id=%u%s",
-                rune,loose[i]?"counted":"left out",unsigned(s.container),int(s.inventoryPage),unsigned(s.sharedStashPage),
-                int(s.bodyLocation),int(s.x),int(s.y),int(s.quantity),unsigned(s.flags),unsigned(s.stateFlags),unsigned(s.runtimeId),
-                coveredBy[i]>=0?" (shares a cell)":"");
-            Log(line);
-        }
     }
+    static constexpr const char* names[]={"","El","Eld","Tir","Nef","Eth","Ith","Tal","Ral","Ort","Thul","Amn",
+        "Sol","Shael","Dol","Hel","Io","Lum","Ko","Fal","Lem","Pul","Um","Mal","Ist","Gul","Vex","Ohm","Lo","Sur","Ber","Jah","Cham","Zod"};
+    std::string totals="Frame runewords: runes owned:";
+    for(int n=1;n<=33;++n)if(stock.counts[n]){totals+=' ';totals+=names[n];totals+=' '+std::to_string(stock.counts[n]);}
+    Log(totals.c_str());
 }
 uint32_t GuideBaseCode(uint32_t id) {
     // Resolve through the same public table lookup as the wishlist. The
@@ -1095,6 +1154,11 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
         session=player;classes={};stock={};next=0;guide::Publish({});guide::PublishWishes(nullptr);
     }
     if(player==InvalidPlayerHandle||!g_inventory||!g_inventory->forEachInventoryItem)return;
+    if(!guide::enabled.load()){   // [collection] rune_guide=0: nothing sampled, shown or beamed
+        if(stock.target||stock.known){stock={};guide::Publish({});guide::PublishWishes(nullptr);}
+        guide::hoveredAt.store(0);guide::groundAt.store(0);
+        return;
+    }
     if(g_pauseOpen.load()){
         guide::hoveredAt.store(0);guide::groundAt.store(0);
         if(stock.target){stock.target=0;guide::Publish({});}
@@ -1195,7 +1259,7 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
             if(g_inventory->forEachInventoryItem(ctx,player,&filter,&CountRunes,&tally)!=Inventory::Result::Success)
                 stock.known=false;
         }
-        TallyStones(tally,stock);
+        TallyStones(ctx,player,tally,stock);
     }
     stock.itemClass=id;
     if(!lookupSockets)stock.sockets=sockets;
@@ -1233,6 +1297,7 @@ void __cdecl ReadItems(const PluginContext* ctx, void* token) noexcept {
     MaintainToolbar(ctx);
     ReadAdvancedStats();
     ReadNoticeTexts();
+    ReadGuideLanguage();
     const auto now=GetTickCount64(),mapAt=g_menuMapAt.load();
     const bool mapWanted=mapAt&&now>=mapAt&&now-mapAt<400;
     // Every menu stops the map, the held tabbed menu too: no game map is ever open under a menu

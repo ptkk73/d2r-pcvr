@@ -832,7 +832,7 @@ struct RuneJob {
 };
 using RunePixels=std::vector<uint8_t>;
 LatestWorker<RuneJob,RunePixels> runePainter([](const RuneJob& job){
-    thread_local auto painter=std::make_unique<settings::draw::Painter>();
+    thread_local auto painter=std::make_unique<runeguide::paint::Painter>();   // the guide's own painter (rune_guide_paint.h)
     if(!painter->Ready()||!painter->Begin())return RunePixels{};
     if(job.runeBook){
         auto browser=job.browser;
@@ -1567,9 +1567,15 @@ std::shared_ptr<const runeguide::Book> runeBook;
 runeguide::Snapshot runeSource;
 respecbutton::Spot runeSpot;
 // The recipe list the guide's pages draw from (the painter and the laser's links share it).
+// Both are made in the game's language, and made again when it changes (rune_guide_lang.h).
+int runeBookLanguage=-1;
 const std::shared_ptr<const runeguide::Recipes>& RuneRecipes(){
     static std::shared_ptr<const runeguide::Recipes> recipes;
-    if(!recipes||recipes->empty())recipes=std::make_shared<const runeguide::Recipes>(runeguide::Catalog(collection::TabLibrary()));
+    static int language=-1;
+    if(!recipes||recipes->empty()||language!=runeguide::lang::Current()){
+        language=runeguide::lang::Current();
+        recipes=std::make_shared<const runeguide::Recipes>(runeguide::Catalog(collection::TabLibrary()));
+    }
     return recipes;
 }
 uint64_t runeUntil=0;
@@ -3674,7 +3680,7 @@ void MenuPointer(const menus::Pad& controls) {
     const auto runeNow=GetTickCount64();
     {
         const bool stickDown=(controls.buttons&menus::LeftStick)!=0;
-        const bool tagUp=!runeOpen&&!runeBrowser.open&&runeNow<runeUntil&&runeReady&&!runeSource.ground&&
+        const bool tagUp=runeguide::enabled.load()&&!runeOpen&&!runeBrowser.open&&runeNow<runeUntil&&runeReady&&!runeSource.ground&&
             runeSource.Preview()&&runeSource.session==gamestate::LocalPlayer()&&spatialReady&&!gamestate::CursorItemHeld();
         if(stickDown&&!runeStickWas&&(tagUp||runeOpen||runeBrowser.open)){
             runeStickOwned=true;
@@ -3704,8 +3710,10 @@ void MenuPointer(const menus::Pad& controls) {
         if(runeY>=92.f)for(const auto& link:runeguide::Links(*RuneRecipes(),runeSource))
             if(x>=link.box.x&&x<link.box.x+link.box.w&&runeY>=link.box.y&&runeY<link.box.y+link.box.h){word=link.name;break;}
         if(runeY<92.f||!word.empty()){
-            if(!runeBook||runeBook->empty())
+            if(!runeBook||runeBook->empty()||runeBookLanguage!=runeguide::lang::Current()){
+                runeBookLanguage=runeguide::lang::Current();
                 runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
+            }
             runeBrowser={};runeBrowser.open=true;
             if(!word.empty()){
                 runeBrowser.entry=runeguide::PageOf(*runeBook,word,runeSource.types);
@@ -11758,7 +11766,7 @@ void EndPair() {
     const auto runeTime=GetTickCount64();
     const auto runeSession=gamestate::LocalPlayer();
     const bool menuGuide=spatialMode&&SurfacePlaced()&&!journalMode&&!gamestate::CursorItemHeld();
-    const bool guideAllowed=layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
+    const bool guideAllowed=runeguide::enabled.load()&&layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
     if(!guideAllowed||!menuGuide||runeSource.session!=runeSession){
         runeBrowser.open=false;runeOpen=false;runeUntil=0;
     }

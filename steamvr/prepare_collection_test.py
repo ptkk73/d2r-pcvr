@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from prepare_collection import build, folder_reader, parse_table, prepare
+from prepare_collection import build, folder_reader, guide_text, parse_table, prepare, probe_keys
 
 UNIQUES = (
     'index\t*ID\tversion\tdisabled\tspawnable\t*ItemName\tlvl\tcode\n'
@@ -53,6 +53,26 @@ class TestPrepareCollection(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.game = Path(self.temporary.name)
         self.excel = tables(self.game)
+
+    def test_guide_text_holds_each_language_from_the_game_strings(self):
+        (self.excel / 'misc.txt').write_text(MISC + 'Tal Rune\trune\tr07\nChipped Topaz\tgemy\tgcy\n', encoding='utf-8')
+        rows = [{'Key': 'Runeword1', 'enUS': "Ancients' Pledge", 'plPL': 'Przysięga Przodków'},
+                {'Key': 'r07L', 'enUS': 'Tal', 'plPL': 'Tal'}, {'Key': 'gcy', 'enUS': 'Chipped Topaz', 'plPL': 'Odłamany topaz'}]
+        lines = guide_text(folder_reader(self.excel), {name: rows for name in
+                           ('item-modifiers', 'skills', 'item-names', 'item-runes', 'monsters', 'ui')})
+        self.assertIn('plPL\tword 0\tPrzysięga Przodków', lines)
+        self.assertIn('plPL\tgem gcy\tOdłamany topaz', lines)
+        self.assertIn('enUS\trune 7\tTal', lines)
+        # A language a row lacks keeps the English text rather than none.
+        self.assertIn("deDE\tword 0\tAncients' Pledge", lines)
+
+    def test_probe_keys_tell_the_languages_apart(self):
+        from collection_stats import LANGUAGES
+        same = {'Key': 'same', **{lang: 'x' for lang in LANGUAGES}}
+        each = {'Key': 'each', **{lang: lang for lang in LANGUAGES}}
+        self.assertEqual(probe_keys([same, each, dict(each, Key='again')]), ['each', 'again'])
+        # Runeword names first: mods rename the runes' own names more often.
+        self.assertEqual(probe_keys([each, dict(each, Key='Runeword7')])[0], 'Runeword7')
 
     def test_parse_table_pads_short_rows(self):
         header, rows = parse_table(b'index\t*ID\tcode\nOne\t1\n')
@@ -105,7 +125,7 @@ class TestPrepareCollection(unittest.TestCase):
         start = next(index for index, line in enumerate(text) if line.startswith('# category'))
         header = text[start][2:].split('\t')
         self.assertEqual(header, ['category', 'code', 'recordId', 'name', 'level', 'type', 'extra', 'base', 'stats',
-                                  'nameId', 'hands', 'bonus'])
+                                  'nameId', 'hands', 'bonus', 'ladder'])
         rows = [dict(zip(header, line.split('\t'))) for line in text[start + 1:] if line.strip()]
         self.assertEqual(len([row for row in rows if row['category'] == 'uniques']), 3)
         self.assertEqual(len([row for row in rows if row['category'] == 'runewords']), 2)

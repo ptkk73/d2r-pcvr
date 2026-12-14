@@ -137,7 +137,7 @@ def sort_entries(entries):
 def stat_tables(read):
     """The tables collection_stats words the properties with."""
     tables = {}
-    for name in ('properties', 'itemstatcost', 'skills', 'skilldesc', 'monstats'):
+    for name in ('properties', 'itemstatcost', 'skills', 'skilldesc', 'monstats', 'charstats'):
         try:
             tables[name] = read(name + '.txt')[1]
         except (FileNotFoundError, ValueError, KeyError):
@@ -162,6 +162,151 @@ def read_strings(game, casclib=None):
     except Exception as error:   # the catalog still builds; the tooltips go without stat lines
         print('collection: no string tables (%s); tooltips without stat lines' % error)
         return {}, {}, {}
+
+
+STRING_FILES = ('item-modifiers', 'skills', 'item-names', 'item-runes', 'monsters', 'ui')
+
+
+def read_string_rows(game, casclib=None):
+    """{file: its rows} of the install's string tables, every language in each row; empty when
+    unreadable."""
+    try:
+        from game_assets import open_assets
+        assets = open_assets(game, casclib)
+        rows = {}
+        for name in STRING_FILES:
+            data = assets.read('data/local/lng/strings/%s.json' % name)
+            rows[name] = json.loads((data[3:] if data.startswith(b'\xef\xbb\xbf') else data).decode('utf-8'))
+        return rows
+    except Exception as error:   # the guide stays in English
+        print('collection: no string tables for the guide (%s); it stays in English' % error)
+        return {}
+
+
+# The runeword guide's game text (owner 2026-12-14: "make it current language dependent. I mean
+# whole thing"): per language, each runeword's name and bonus lines, the runes' and gems' names,
+# each rune's socket bonus and each rolled property's wording, all from the game's own strings.
+# The guide's own labels are translated in rune_guide_lang.h. Keys:
+#   word <Runes row>      the runeword's name          stats <Runes row>  its lines, '|' between
+#   rune <1-33>           El, Eld ...                   gem <code>         Chipped Amethyst ...
+#   bonus <1-33> <w|h|s>  the rune's socket bonus in a weapon, a helm or body armor, a shield
+#   roll <code> <param>   a rolled bonus's line, '#' where its value goes
+#   ui <key>              one of UI_KEYS                probe <key>        see PROBE_SOURCES
+# '# probes k1 k2 ...' names the item-runes keys whose texts tell the languages apart: the plugin
+# reads them in the game's current language and picks the language whose texts match.
+GUIDE_TEXT = 'rune_guide_text.tsv'
+UI_KEYS = ('Larzuk',)
+ROLL_SENTINEL = 987654
+
+
+def probe_keys(rows):
+    """Keys whose texts, together, tell every pair of languages apart (as far as any can). Runeword
+    names first: loot filter mods recolour or rename the runes' own names, rarely the runewords'."""
+    from collection_stats import LANGUAGES
+    chosen, pairs = [], {(a, b) for i, a in enumerate(LANGUAGES) for b in LANGUAGES[i + 1:]}
+    rows = sorted(rows, key=lambda r: not str((r or {}).get('Key', '') if isinstance(r, dict) else '').startswith('Runeword'))
+    for row in rows:
+        if (not pairs and len(chosen) >= 4) or len(chosen) >= 8:   # a few spare, should a mod rename one
+            break
+        key = row.get('Key') if isinstance(row, dict) else None
+        if not key or not all(row.get(lang) for lang in LANGUAGES):
+            continue
+        split = {(a, b) for a, b in pairs if row[a] != row[b]}
+        if split or (len(chosen) < 4 and len(set(row[lang] for lang in LANGUAGES)) > 1):
+            chosen.append(key)
+            pairs -= split
+    return chosen
+
+
+def guide_text(read, rows):
+    """The rune_guide_text.tsv lines: '# probes ...', then language, key, text."""
+    from collection_stats import LANGUAGES, load_strings, stat_lines
+    if not rows:
+        return []
+    tables = stat_tables(read)
+    _, runes = read(RUNE_TABLE)
+    try:
+        _, gems = read('gems.txt')
+    except (FileNotFoundError, ValueError, KeyError):
+        gems = []
+    _, misc = read('misc.txt')
+    gem_codes = [cell(r, 'code') for r in misc if cell(r, 'type').startswith('gem') and cell(r, 'code')]
+    rune_codes = {cell(r, 'code'): cell(r, 'namestr') or cell(r, 'code') for r in misc if cell(r, 'type') == 'rune'}
+    by_rune = {cell(r, 'code'): r for r in gems if cell(r, 'code') in rune_codes}
+    probes = probe_keys(rows.get('item-runes', []))
+    out = ['# rune guide text 1', '# probes ' + ' '.join(probes)]
+    clean = lambda text: (text or '').replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').strip()
+
+    def untag(text):
+        """A name with grammatical forms ('[ms]Topór[fs]...') as its first form."""
+        forms = [part for part in re.split(r'\[[a-z]{2}\]', text or '') if part.strip()]
+        return forms[0] if forms and re.search(r'\[[a-z]{2}\]', text or '') else text
+    numbers = lambda line: sorted(re.findall(r'\d+(?:\.\d+)?', line))
+
+    def checked(lines, english):
+        """A language's lines, each kept only when it shows the English line's numbers (a string the
+        formatter cannot fill would drop them): else the English line; all English when the count differs."""
+        if english is None:
+            return lines
+        if len(lines) != len(english):
+            return list(english)
+        return [mine if numbers(mine) == numbers(theirs) else theirs for mine, theirs in zip(lines, english)]
+
+    english = {}
+    for lang in LANGUAGES:
+        mods = load_strings([rows['item-modifiers']], lang)
+        names = load_strings([rows['item-names'], rows['item-runes'], rows['monsters']], lang)
+        local = dict(tables)
+        local['skillnames'] = load_strings([rows['skills']], lang)
+        local['names'] = names
+        ui = load_strings([rows['ui'], rows['item-names'], rows['item-runes']], lang)
+        emit = lambda key, text: text and out.append('%s\t%s\t%s' % (
+            lang, key, clean(untag(text) if key.split(' ')[0] in ('word', 'rune', 'gem', 'ui') else text)))
+        emit('probe', '\x1f'.join(names.get(k, '') for k in probes))
+        rolls = set()
+        for position, row in enumerate(runes):
+            if cell(row, 'complete') != '1' or not cell(row, '*Rune Name'):
+                continue
+            emit('word %d' % position, names.get(cell(row, 'Name')))
+            lines = checked(stat_lines(row, 'runeword', local, mods), english.get(('stats', position)))
+            english.setdefault(('stats', position), lines)
+            emit('stats %d' % position, '|'.join(line.replace('|', '/') for line in lines))
+            for i in range(1, 8):
+                code = cell(row, 'T1Code%d' % i)
+                if code:
+                    rolls.add((code, cell(row, 'T1Param%d' % i)))
+        # A rolled bonus's wording, its value a sentinel then '#': "+#% Enhanced Damage".
+        for code, par in sorted(rolls):
+            value = ROLL_SENTINEL * 8 if code.endswith('/lvl') and not par.strip().isdigit() else ROLL_SENTINEL
+            lines = stat_lines({'prop1': code, 'par1': par, 'min1': str(value), 'max1': str(value)}, 'unique', local, mods)
+            label = lines[0].replace(str(ROLL_SENTINEL), '#') if lines and str(ROLL_SENTINEL) in lines[0] else ''
+            if lang == 'enUS':
+                english[('roll', code, par)] = label
+            elif not label or label.count('#') != english.get(('roll', code, par), '').count('#'):
+                label = english.get(('roll', code, par), '')
+            emit('roll %s %s' % (code, par), label)
+        for code, namestr in rune_codes.items():
+            n = int(code[1:]) if code[1:].isdigit() else 0
+            if not 1 <= n <= 33:
+                continue
+            short = names.get(namestr + 'L') or names.get(code + 'L')
+            emit('rune %d' % n, short)
+            gem = by_rune.get(code)
+            for slot, prefix in (('w', 'weaponMod'), ('h', 'helmMod'), ('s', 'shieldMod')):
+                if not gem:
+                    break
+                props = {}
+                for i in range(1, 4):
+                    for src, dst in (('Code', 'prop'), ('Param', 'par'), ('Min', 'min'), ('Max', 'max')):
+                        props['%s%d' % (dst, i)] = cell(gem, '%s%d%s' % (prefix, i, src))
+                lines = checked(stat_lines(props, 'unique', local, mods), english.get(('bonus', n, slot)))
+                english.setdefault(('bonus', n, slot), lines)
+                emit('bonus %d %s' % (n, slot), ', '.join(lines))
+        for code in gem_codes:
+            emit('gem %s' % code, names.get(code))
+        for key in UI_KEYS:
+            emit('ui %s' % key, ui.get(key))
+    return out
 
 
 def read_rune_name_ids(game, casclib=None):
@@ -196,6 +341,19 @@ RUNEWORD_SPLITS = {
     'Dragon': ('shields', 'body armor'), 'Fortitude': ('weapons', 'body armor'), 'Phoenix': ('weapons', 'shields'),
     'Spirit': ('swords', 'shields'),
 }
+
+
+def ladder(row):
+    """A runeword's ladder terms from runes.txt (owner 2026-12-14: the guide shows them): "first-last" seasons,
+    then ",no-ladder" when it can no longer be made on ladder and ",no-nonladder" when only on ladder; '' when
+    the row names neither."""
+    first, last = cell(row, 'firstLadderSeason'), cell(row, 'lastLadderSeason')
+    text = (first + ('-' + last if last and last != first else '')) if first else ''
+    if cell(row, 'disallowCraftingInLadder') == '1':
+        text += ',no-ladder'
+    if cell(row, 'disallowCraftingInNonLadder') == '1':
+        text += ',no-nonladder'
+    return text
 
 
 def split_runewords(entries):
@@ -377,6 +535,7 @@ def build(read, strings=None, skill_names=None, names=None):
             'base': ' '.join(cell(row, 'itype%d' % n) for n in range(1, 7) if cell(row, 'itype%d' % n)),
             'runes': [cell(row, 'Rune%d' % n) for n in range(1, 7) if cell(row, 'Rune%d' % n)],
             'stats': stats(row, 'runeword'),
+            'ladder': ladder(row),
         })
     catalog['runewords'] = sort_entries(split_runewords(entries))
 
@@ -412,14 +571,15 @@ def write_catalog(catalog, out_dir):
     Columns: category, code, recordId, name, level, type, extra (a set's name,
     or a runeword's rune count), base (the base item's name: Shako, Cap, ...),
     stats (the tooltip's stat lines with their ranges, joined by '|'), nameId (a runeword's
-    name string id, which the game keeps on the item as prefixIds[0]; 0 for the rest).
+    name string id, which the game keeps on the item as prefixIds[0]; 0 for the rest), hands, bonus,
+    ladder (a runeword's ladder seasons and terms, see ladder(); empty for the rest).
     The slot is the entry's line number inside its category, so the order here
     is the order the panel draws.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     lines = ['# collection %d' % VERSION,
-             '# category\tcode\trecordId\tname\tlevel\ttype\textra\tbase\tstats\tnameId\thands\tbonus']
+             '# category\tcode\trecordId\tname\tlevel\ttype\textra\tbase\tstats\tnameId\thands\tbonus\tladder']
     for category in CATEGORIES:
         for entry in catalog[category]:
             extra = entry.get('setName', '') or (' '.join(entry.get('runes', [])) if entry.get('runes') else '')
@@ -427,7 +587,8 @@ def write_catalog(catalog, out_dir):
             lines.append('\t'.join((category, entry['code'].strip(), str(entry['recordId']), entry['name'],
                                     str(entry['level']), entry['type'], extra, entry.get('base', ''), stat_text,
                                     str(entry.get('nameId', 0)), str(entry.get('hands', 0)),
-                                    '|'.join(line.replace('|', '/').replace('\t', ' ') for line in entry.get('bonus', [])))))
+                                    '|'.join(line.replace('|', '/').replace('\t', ' ') for line in entry.get('bonus', [])),
+                                    entry.get('ladder', ''))))
     (out_dir / 'collection.tsv').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     return out_dir / 'collection.tsv'
 
@@ -443,8 +604,12 @@ def prepare(game, out_dir, casclib=None):
     for entry in catalog['runewords']:
         entry['nameId'] = name_ids.get(entry.get('nameKey', ''), 0)
     write_catalog(catalog, out_dir)
+    lines = guide_text(read, read_string_rows(game, casclib))
+    if lines:
+        (Path(out_dir) / GUIDE_TEXT).write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
     summary = {category: len(catalog[category]) for category in CATEGORIES}
+    summary['guideText'] = max(0, len(lines) - 2)
     summary['source'] = str(excel) if excel else 'game archives'
     return summary
 

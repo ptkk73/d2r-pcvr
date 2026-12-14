@@ -22,6 +22,9 @@ inline Pointer pointer;
 inline void Point(Pointer p){std::lock_guard lock(pointerLock);pointer=p;}
 inline Pointer Laser(){std::lock_guard lock(pointerLock);return pointer;}
 inline std::atomic<bool> browsing{false},inventoryOpen{false};
+// [collection] rune_guide (vrcam.cpp, read live): 0 turns the guide off whole - no tag on a
+// hovered item, no stick click, no browser, no counting and no wishlist beams.
+inline std::atomic<bool> enabled{true};
 inline std::atomic<uint64_t> hoveredTarget{0};
 inline std::atomic<uint64_t> hoveredAt{0};
 inline std::atomic<uint64_t> groundTarget{0};
@@ -86,11 +89,13 @@ struct Roll {
     std::string label,suffix;
     int low=0,high=0,value=0,scale=1;
     bool known=false,negative=false;
+    std::string code,param;   // its runes.txt property and parameter: the guide words it in the game's language
     bool operator==(const Roll&)const=default;
 };
 struct Evaluation {
     std::string name,message;
     std::vector<Roll> rolls;
+    uint32_t record=0;   // the runeword's Runes row: the guide names it in the game's language
     bool operator==(const Evaluation&)const=default;
 };
 struct Snapshot {

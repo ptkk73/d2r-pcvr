@@ -8,6 +8,7 @@ struct Page {
     std::string name,bases,order;
     unsigned level,id;
     std::string accepted;
+    std::string ladder;   // "Ladder seasons 3-14 only"; empty when the game ties it to no season
     std::vector<int> sockets;
     std::vector<std::string> stats,bonuses;
 };

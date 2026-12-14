@@ -35,13 +35,21 @@ TRIGGERS = {'hit-skill', 'gethit-skill', 'att-skill', 'kill-skill', 'death-skill
 NUMBER = re.compile(r'%\+d|%d|%0')
 
 
-def load_strings(json_texts):
-    """Key -> English text from item-modifiers style JSON documents (first one wins)."""
+# The languages the game ships, as its string tables name them (each row holds every one).
+LANGUAGES = ('enUS', 'deDE', 'esES', 'esMX', 'frFR', 'itIT', 'jaJP', 'koKR', 'plPL', 'ptBR', 'ruRU', 'zhCN', 'zhTW')
+# The class order of skill tab and class skill properties (their val1 / param), as charstats names them.
+CLASS_NAMES = ('Amazon', 'Sorceress', 'Necromancer', 'Paladin', 'Barbarian', 'Druid', 'Assassin', 'Warlock')
+
+
+def load_strings(json_texts, language='enUS'):
+    """Key -> text in one language from item-modifiers style JSON documents (first one wins);
+    a row without that language keeps its English."""
     strings = {}
     for text in json_texts:
-        for row in json.loads(text):
+        rows = json.loads(text) if isinstance(text, str) else text
+        for row in rows:
             if isinstance(row, dict) and row.get('Key') and row.get('Key') not in strings:
-                strings[row['Key']] = row.get('enUS', '')
+                strings[row['Key']] = row.get(language) or row.get('enUS', '')
     return strings
 
 
@@ -49,9 +57,12 @@ _CACHE = {}
 
 
 def _lookups(tables):
-    found = _CACHE.get(id(tables))
+    # Keyed by the tables and their name maps (one set per language); the entry keeps them alive,
+    # so an id is never reused for other tables while it is cached.
+    key = (id(tables), id(tables.get('skillnames')), id(tables.get('names')))
+    found = _CACHE.get(key)
     if found:
-        return found
+        return found[1]
     props = {r.get('code', '').strip().lower(): r for r in tables.get('properties', [])}
     stats = {r.get('Stat', '').strip(): r for r in tables.get('itemstatcost', [])}
     skills_by_id, skills_by_name = {}, {}
@@ -76,9 +87,28 @@ def _lookups(tables):
         if idx:
             key = r.get('NameStr', '').strip()
             monsters[idx] = names_shown.get(key) or key or r.get('Id', '').strip()
-    found = (props, stats, skills_by_id, skills_by_name, monsters)
-    _CACHE[id(tables)] = found
+    classes = {r.get('class', '').strip(): r for r in tables.get('charstats', [])}
+    found = (props, stats, skills_by_id, skills_by_name, monsters, classes)
+    _CACHE[key] = (tables, found)
     return found
+
+
+def _class_text(look, strings, index, column, fallback):
+    """A class's own string (charstats StrClassOnly, StrAllSkills, StrSkillTab1..3) in the
+    strings' language; the English fallback when the tables or the string are missing."""
+    if 0 <= index < len(CLASS_NAMES):
+        key = (look[5].get(CLASS_NAMES[index]) or {}).get(column, '').strip()
+        if key and strings.get(key):
+            return strings[key]
+    return fallback
+
+
+def _only(look, strings, cls):
+    """'(Sorceress Only)' for a class code (sor), in the strings' language."""
+    codes = list(CLASSES)
+    if cls not in codes:
+        return ''
+    return _class_text(look, strings, codes.index(cls), 'StrClassOnly', '(%s Only)' % CLASSES[cls])
 
 
 def _int(text, default=0):
@@ -121,6 +151,11 @@ def _fill(text, values):
     return _clean(text)
 
 
+def _single(text):
+    """An unrolled damage pair as the game shows it: 'Adds 120-120 fire damage' reads 'Adds 120'."""
+    return re.sub(r'(?<![\d.])(\d+)-\1(?![\d.])', r'\1', text)
+
+
 def _clean(text):
     text = re.sub(r'ÿc.', '', text).replace('%%', '%')
     return re.sub(r'\s+', ' ', text).strip()
@@ -143,7 +178,7 @@ def _line(code, par, lo, hi, look, strings):
         return (prio, _fill(text, [rng])) if text else None
     if code in RANGES:
         text = strings.get(RANGES[code])
-        return (prio, _fill(text, [lo, hi if hi is not None else lo])) if text else None
+        return (prio, _single(_fill(text, [lo, hi if hi is not None else lo]))) if text else None
     if code == 'dmg-pois':
         length = _int(par)
         text = strings.get('strModPoisonDamageRange')
@@ -151,6 +186,8 @@ def _line(code, par, lo, hi, look, strings):
             return None
         lows = round(lo * length / 256)
         highs = round((hi if hi is not None else lo) * length / 256)
+        if lows == highs and strings.get('strModPoisonDamage'):   # one number: '+75 poison damage over 5 seconds'
+            return prio, _fill(strings['strModPoisonDamage'], [(lows, None), round(length / 25)])
         return prio, _fill(text, [lows, highs, round(length / 25)])
     if code == 'aura':
         text = strings.get('ModitemAura')
@@ -164,24 +201,34 @@ def _line(code, par, lo, hi, look, strings):
         level = hi if hi is not None else lo
         return (prio, _fill(text, [lo, level, _skill(par, look)[0]])) if text else None
     if code in ('skill', 'oskill'):
+        # The game's own wording: ItemModifierClassSkill '%+d to %s %s' (skill, class only) and
+        # ItemModifierNonClassSkill '%+d to %s'; the English one when those are missing.
         name, cls = _skill(par, look)
-        text = '+%s to %s' % (_value(lo, hi, False), name)
-        if code == 'skill' and cls in CLASSES:
-            text += ' (%s Only)' % CLASSES[cls]
-        return prio, text
+        only = _only(look, strings, cls) if code == 'skill' else ''
+        key = 'ItemModifierClassSkill' if only else 'ItemModifierNonClassSkill'
+        if strings.get(key):
+            return prio, _fill(strings[key], [(lo, hi), name, only])
+        return prio, ('+%s to %s' % (_value(lo, hi, False), name)) + (' ' + only if only else '')
     if code == 'skilltab':
+        # The tab's string is the class's charstats StrSkillTab1..3 ('%+d to Fire Skills').
         tab = _int(par, -1)
         if not 0 <= tab < len(SKILL_TABS):
             return None
         name, cls = SKILL_TABS[tab].split('/')
+        index = list(CLASSES).index(cls)
+        text = _class_text(look, strings, index, 'StrSkillTab%d' % (tab % 3 + 1), '')
+        if text:
+            return prio, _clean(_fill(text, [(lo, hi)]) + ' ' + _only(look, strings, cls))
         return prio, '%s to %s (%s Only)' % (_value(lo, hi, True), name, CLASSES[cls])
     # A class's skill levels (ama, pal, ... war): the class is the property's val1, not the stat's
-    # text (which reads Amazon for every class).
+    # text (which reads Amazon for every class); its words are the class's charstats StrAllSkills.
     if stat and prop.get('stat1', '').strip() == 'item_addclassskills' and code != 'randclassskill':
-        names = ['Amazon', 'Sorceress', 'Necromancer', 'Paladin', 'Barbarian', 'Druid', 'Assassin', 'Warlock']
         cls = _int(prop.get('val1', ''), -1)
-        if 0 <= cls < len(names):
-            return prio, '%s to %s Skill Levels' % (_value(lo, hi, True), names[cls])
+        if 0 <= cls < len(CLASS_NAMES):
+            text = _class_text(look, strings, cls, 'StrAllSkills', '')
+            if text and NUMBER.search(text):
+                return prio, _fill(text, [(lo, hi)])
+            return prio, '%s to %s Skill Levels' % (_value(lo, hi, True), CLASS_NAMES[cls])
     if code == 'randclassskill':   # Hellfire Torch: min..max is the class drawn, the bonus is three
         return prio, '+3 to (Random Class) Skill Levels'
     if code == 'sock':
@@ -196,12 +243,23 @@ def _line(code, par, lo, hi, look, strings):
         return (prio, _fill(text, [(lo, hi), monster])) if text else None
     if code == 'indestruct':
         return prio, strings.get('ModStre9s') or 'Indestructible'
+    if code == 'ethereal':   # Famine: made only in an ethereal base
+        return prio, _clean(strings.get('strethereal') or 'Ethereal (Cannot be Repaired)')
+    if code in ('dmg-max', 'dmg-min'):   # one end alone (Holy Thunder): the game's own line for it
+        text = strings.get('ModStr1f' if code == 'dmg-max' else 'ModStr1g')
+        return (prio, _fill(text, [(lo, hi)])) if text else None
     if code.endswith('/lvl'):
         text = strings.get(stat.get('descstrpos', '').strip())
         if not text:
             return None
-        per = ('%.3f' % (_int(par) / 8)).rstrip('0').rstrip('.')
-        text = NUMBER.sub('+(%s per Level)' % per, text, count=1)
+        # The eighths per level: the parameter, else the row's min-max (Leaf's ac/lvl 16, Fortitude's
+        # hp/lvl 8-12 read 2 and 1-1.5, not 0).
+        eighths = lambda n: ('%.3f' % (n / 8)).rstrip('0').rstrip('.')
+        if _int(par):
+            per = eighths(_int(par))
+        else:
+            per = eighths(lo) if hi is None or hi == lo else '%s-%s' % (eighths(lo), eighths(hi))
+        text = NUMBER.sub('+(%s %s)' % (per, strings.get('ModStre10c') or 'per Level'), text, count=1)
         based = strings.get('increaseswithplaylevelX', '')
         return prio, _clean(text + (' ' + based if based and based not in text else ''))
 
@@ -280,9 +338,15 @@ def stat_lines(row, kind, tables, strings):
             other = codes[PAIRS[code][0]]
             used.add(other[0])
             stats = _lookups(tables)[1]
-            text = _fill(strings[PAIRS[code][1]], [_value(lo, hi, False), _value(other[2], other[3], False)])
+            text = _single(_fill(strings[PAIRS[code][1]], [_value(lo, hi, False), _value(other[2], other[3], False)]))
             prio = _priority(stats.get((_lookups(tables)[0].get(code) or {}).get('stat1', '').strip(), {}))
             lines.append((prio, order, text))
+            continue
+        if code == 'dmg-elem':   # Famine, Harmony: fire, lightning and cold, each its own line as the game shows
+            prio = _priority(stats.get((props.get(code) or {}).get('stat1', '').strip(), {}))
+            for key in ('strModFireDamageRange', 'strModLightningDamageRange', 'strModColdDamageRange'):
+                if strings.get(key):
+                    lines.append((prio, order, _single(_fill(strings[key], [lo, hi if hi is not None else lo]))))
             continue
         made = _line(code, par, lo, hi, look, strings)
         if made and made[1]:

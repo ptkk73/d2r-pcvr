@@ -3,6 +3,7 @@
 #include "quick_items.h"
 #include "quick_items_signatures.h"
 #include "combat.h"
+#include "unit_stats.h"
 #include "memory.h"
 #include "sigscan.h"
 #include "logging.h"
@@ -200,6 +201,19 @@ bool HoldsClientItem(uint64_t session,const ClientItem& item,bool& holds) {
     ClientItems client;if(!client.Load(session))return false;
     for(unsigned n=0;n<client.count;++n)
         if(client.entries[n].id==item.runtimeId&&client.entries[n].classId==item.classId){holds=true;break;}
+    return true;
+}
+bool ClientStacks(uint64_t session,ClientStack* out,unsigned capacity,unsigned& count) {
+    count=0;
+    if(!Ready()||!session||session!=gamestate::LocalPlayer())return false;
+    ClientItems client;if(!client.Load(session))return false;
+    for(unsigned n=0;n<client.count&&count<capacity;++n) {
+        const auto& e=client.entries[n];
+        ClientStack s{e.id,e.classId,unitstats::GetStat(e.unit,70,0),-1,-1};   // 70: quantity
+        uintptr_t path=0;uint32_t x=0,y=0;
+        if(Read(e.unit+0x38,path)&&Read(path+0x10,x)&&Read(path+0x14,y)){s.pathX=int(x);s.pathY=int(y);}
+        out[count++]=s;
+    }
     return true;
 }
 }
