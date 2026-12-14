@@ -2738,12 +2738,16 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
     bool guideInD=false;
     std::array<const XrCompositionLayerBaseHeader*,32> placed{};
     std::array<SlotCopy,PlaceCount> copies{};size_t copyCount=0;
+    bool mercMenuInD=false;
     for(uint32_t i=0;i<count;++i) {
         const int p=placeOf[i];if(p<0)continue;
         if(p==1&&guideQuad&&layers[i]==reinterpret_cast<const XrCompositionLayerBaseHeader*>(guideQuad))guideInD=true;
         if(Copied(PlaceKind(p))) {
             auto q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
             const auto r=q.subImage.imageRect;const Cell cell=CellOf(p);const Fit fit=Centre(cell,r.extent.width,r.extent.height);
+            constexpr auto menu=panelatlas::MercMenu;
+            if(p==1&&q.subImage.swapchain==staticChain&&r.offset.x==menu.x&&r.offset.y==menu.y&&
+               r.extent.width==menu.w&&r.extent.height==menu.h)mercMenuInD=true;
             // Only blood currently supplies a content revision here. Other panels
             // still copy, and overwrite/invalidate a blood entry in their cell.
             const bool blood=q.subImage.swapchain==sharedChain&&r.offset.x==panelatlas::Blood.x&&
@@ -2795,9 +2799,9 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         char line[320];std::snprintf(line,sizeof line,"Frame layers: %d pictures left out over ten seconds (no free place of their size, or not from an atlas, the native menus or the map: CONTRIBUTING.md, Panels in the headset; this frame %d of %u)",leftSince,left,count);
         Say(line);leftSince=0;leftSaidAt=GetTickCount64()+10000;
     }
-    // Only the actual hover card needs to composite above the native menu.
+    // Draw the hover guide or tactics card above the leather and UI, below the markers.
     static_assert(PlaceKind(1)==Kind::D&&PlaceKind(2)==Kind::Hide&&PlaceKind(3)==Kind::Ui);
-    if(guideInD&&places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
+    if((guideInD||mercMenuInD)&&places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
     layers=placed;count=uint32_t(places);
     return true;
 }
