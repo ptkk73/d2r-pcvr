@@ -246,7 +246,7 @@ inline void Order(paint::Painter& p,std::string_view names,const std::vector<int
         texts[size_t(count)]=lang::Rune(n)+(count+1<int(sockets.size())?" ":"");
         // The game's own colour words: white what you hold, rune orange what the
         // Cube can make from what you hold, red (an unmet requirement) what is missing.
-        const auto color=!stock.known?Color::Quiet:remaining[n]-- > 0?Color::Text:
+        const auto color=!stock.known?Color::Quiet:remaining[n]-- > 0?Color::Ok:
                          (plan.mask&(1u<<count))?Color::Changed:Color::Danger;
         spans[size_t(count)]={texts[size_t(count)],color};
         ++count;
@@ -263,7 +263,7 @@ inline int Missing(const std::vector<int>& sockets,const Snapshot& stock){
 }
 inline paint::Color Status(int missing,bool cube=false){
     using paint::Color;
-    return missing<0?Color::Quiet:missing==0?Color::Text:cube?Color::Changed:Color::Danger;
+    return missing<0?Color::Quiet:missing==0?Color::Ok:cube?Color::Changed:Color::Danger;
 }
 inline std::string RuneLabel(int n){
     return n?lang::Rune(n):lang::Tr("Any rune");
@@ -302,7 +302,7 @@ inline std::vector<CubeLine> Instructions(const Page& word,const Snapshot& stock
             lines.push_back({Tr("Upgrade chain needs {0} more",{qty(plan.shortfall[i],ingredient)}),Color::Quiet});
         }
     }
-    if(lines.empty())lines.push_back({Tr("All runes owned. No upgrades needed."),Color::Text});
+    if(lines.empty())lines.push_back({Tr("All runes owned. No upgrades needed."),Color::Ok});
     return lines;
 }
 inline std::string Progress(const Page& word,const Snapshot& stock,int missing){
@@ -363,7 +363,7 @@ inline void Rule(paint::Painter& p,float x0,float x1,float y){
 // The legend under a list, in the same colour words as the runes.
 inline void Legend(paint::Painter& p,float y,float h){
     using namespace paint;
-    p.TextFit(lang::Tr("White = held"),TextStyle::Strong,{24,y,410,h},Color::Text,Align::Center);
+    p.TextFit(lang::Tr("Green = held"),TextStyle::Strong,{24,y,410,h},Color::Ok,Align::Center);
     p.TextFit(lang::Tr("Orange = the Cube can make it"),TextStyle::Strong,{434,y,412,h},Color::Changed,Align::Center);
     p.TextFit(lang::Tr("Red = missing"),TextStyle::Strong,{846,y,410,h},Color::Danger,Align::Center);
 }
@@ -580,6 +580,17 @@ struct MaybePaint {
     void TextFit(std::string_view s,TextStyle style,RectF box,Color c,Align align=Align::Leading){if(p)p->TextFit(s,style,box,c,align);}
     void Line(float x0,float y0,float x1,float y1,Color c,float width=1.f){if(p)p->Line(x0,y0,x1,y1,c,width);}
 };
+// The open guide's own Close, top right of every page: a trigger pull on it puts
+// the guide away (owner 2026-12-14: the left stick click that used to do this
+// opens the game's Horadric Cube in the inventory as well).
+inline constexpr paint::RectF CloseBox{1140,16,112,60};
+inline bool OnClose(float x,float y){return x>=CloseBox.x&&x<CloseBox.Right()&&y>=CloseBox.y&&y<CloseBox.Bottom();}
+inline void PaintClose(paint::Painter& p){
+    using namespace paint;
+    p.Fill(CloseBox,Color::Slab,.95f);
+    p.Outline(CloseBox,Color::Bronze,1.5f);
+    p.TextFit(lang::Tr("Close"),TextStyle::Strong,{CloseBox.x+6,CloseBox.y,CloseBox.w-12,CloseBox.h},Color::Text,Align::Center);
+}
 inline void PaintPotential(MaybePaint p,const Recipes& words,const Snapshot& stock,std::vector<Link>* links=nullptr){
     using namespace paint;
     using lang::Tr;
@@ -589,9 +600,10 @@ inline void PaintPotential(MaybePaint p,const Recipes& words,const Snapshot& sto
     const auto category=lang::Types(stock.types.substr(0,stock.types.find(' ')));
     const std::string quality=Tr(stock.quality==3?"Superior":cube?"Normal":"Low quality");
     if(p.p)Tome(*p.p);
-    p.TextFit(category+"  /  "+Tr(stock.interactive?"L3 closes":"Socket potential"),TextStyle::Title,{32,12,840,58},Color::Gold);
+    p.TextFit(category+"  /  "+Tr("Socket potential"),TextStyle::Title,{32,12,840,58},Color::Gold);
     p.TextFit(quality+(stock.itemLevel?std::string("   /   ")+Tr("ilvl")+" "+std::to_string(stock.itemLevel):""),
-              TextStyle::Value,{876,12,370,58},Color::Text,Align::Trailing);
+              TextStyle::Value,{876,12,stock.interactive?256.f:370.f,58},Color::Text,Align::Trailing);
+    if(p.p&&stock.interactive)PaintClose(*p.p);
     const std::string ilvl=Tr("ilvl");
     const auto larzuk=stock.maximum?(maximum==1?std::string(Tr("1 socket")):Tr("{0} sockets",{std::to_string(maximum)})):
         ilvl+" 1-"+std::to_string(limits[1])+" = "+std::to_string(limits[0])+
@@ -671,12 +683,13 @@ inline std::string RollValue(const Roll& r,int value){
     constexpr const char* fractions[]={"",".125",".25",".375",".5",".625",".75",".875"};
     return (r.negative?"-":"")+std::to_string(value/r.scale)+fractions[value%r.scale]+r.suffix;
 }
-inline void PaintRolls(paint::Painter& p,const Evaluation& result){
+inline void PaintRolls(paint::Painter& p,const Evaluation& result,bool interactive=false){
     using namespace paint;
     using lang::Tr;
     Tome(p);
     p.TextFit(lang::Word(result.record,result.name),TextStyle::Title,{34,20,840,72},Color::Gold);
-    p.TextFit(Tr("Runeword rolls"),TextStyle::Strong,{874,20,370,72},Color::Quiet,Align::Trailing);
+    p.TextFit(Tr("Runeword rolls"),TextStyle::Strong,{874,20,interactive?256.f:370.f,72},Color::Quiet,Align::Trailing);
+    if(interactive)PaintClose(p);
     Rule(p,32,1248,106);
     if(result.rolls.empty()){
         p.TextFit(Tr(result.message),TextStyle::Label,{40,410,1200,100},Color::Text,Align::Center);
@@ -728,7 +741,7 @@ inline void PaintHint(paint::Painter& p,const Snapshot& stock){
     p.TextRgb(name,TextStyle::Title,170,{60,90,1160,260},Rgb(Color::Gold),Align::Center);
     Rule(p,140,1140,380);
     p.TextRgb(what,TextStyle::Label,96,{60,420,1160,200},Rgb(Color::Text),Align::Center);
-    p.TextRgb(Tr(stock.ground?"Pick it up to open the guide":"Click left stick (L3) to open"),
+    p.TextRgb(Tr(stock.ground?"Pick it up to open the guide":"Pull the trigger here to open"),
               TextStyle::Strong,104,{60,690,1160,220},Rgb(stock.ground?Color::Quiet:Color::Text),Align::Center);
 }
 
@@ -754,11 +767,12 @@ inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,st
         Tr("{0} sockets",{std::to_string(stock.sockets)})+"   /   "+lang::Types(stock.types.substr(0,stock.types.find(' '))):
         lang::Rune(stock.rune);
     if(p.p)Tome(*p.p);
-    p.TextFit(title+"  /  "+Tr(stock.interactive?"L3 closes":"Runewords"),TextStyle::Title,{32,16,810,60},Color::Gold);
+    p.TextFit(title+"  /  "+Tr("Runewords"),TextStyle::Title,{32,16,810,60},Color::Gold);
     const auto total=std::to_string(rows.size());
     p.TextFit(stock.known?Tr("{0} of {1} complete",{std::to_string(complete),total}):Tr("{0} recipes",{total}),
-              TextStyle::Strong,{840,16,406,60},Color::Text,Align::Trailing);
-    const std::string colours=std::string(Tr("White = held"))+"    "+Tr("Orange = the Cube can make it")+"    "+Tr("Red = missing");
+              TextStyle::Strong,{840,16,stock.interactive?292.f:406.f,60},Color::Text,Align::Trailing);
+    if(p.p&&stock.interactive)PaintClose(*p.p);
+    const std::string colours=std::string(Tr("Green = held"))+"    "+Tr("Orange = the Cube can make it")+"    "+Tr("Red = missing");
     p.TextFit(stock.known?std::string(Tr(stock.interactive?"Trigger on a runeword: its bonuses":"Socket order"))+"   /   "+colours:
               std::string(Tr("Rune counts unavailable")),
               TextStyle::Value,{32,77,1210,42},stock.known?Color::Text:Color::Quiet);
@@ -789,7 +803,7 @@ inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,st
 }
 inline void Paint(paint::Painter& p,const Recipes& words,const Snapshot& stock) {
     if(stock.hint){PaintHint(p,stock);return;}
-    if(!stock.evaluation.name.empty()){PaintRolls(p,stock.evaluation);return;}
+    if(!stock.evaluation.name.empty()){PaintRolls(p,stock.evaluation,stock.interactive);return;}
     if(stock.quality){PaintPotential({&p},words,stock);return;}
     PaintList({&p},words,stock);
 }
