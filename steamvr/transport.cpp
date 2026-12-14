@@ -169,6 +169,7 @@
 #include "menu_controls.h"
 #include "ui_blit.h"
 #include "turn_warp.h"
+#include "weapon_blood.h"
 #include "turn_capture.h"
 #include "dxgi_views.h"
 #include "scene_depth.h"
@@ -6795,6 +6796,7 @@ void Input() {
     {
         blood::Input in;
         in.time=interactionInput.time;in.session=interactionInput.session;in.epoch=interactionInput.epoch;
+        weaponblood::enabled.store(hudSettings.values[settings::WeaponBlood]>.5f,std::memory_order_relaxed);
         in.enabled=hudSettings.values[settings::BloodVisor]>.5f;
         // The character-selection campfire also renders a world, but has no player.
         in.world=inWorld&&inWorld()&&gamestate::LocalPlayer()&&!campfirePointer.load();
@@ -9216,6 +9218,73 @@ bool KeepDepth(ID3D12GraphicsCommandList* list,int eye) {
 }
 // The depth copy and its source eye travel together. In By turns use the
 // other eye drawn THIS frame, never this eye's stale depth after a head turn.
+// Use the melee segment for hand matching and wiping only.
+// Paint before KeepTurn, so a reprojected eye carries the stain with the model.
+std::atomic<bool> stainedWeaponVisible{false};
+struct BladeFilm {math::Vec base{};float amount=0;bool held=false;};
+std::array<BladeFilm,2> BladeFilms(){
+    std::array<BladeFilm,2> films{};
+    const auto& in=interactionInput;
+    if(!weaponblood::enabled.load(std::memory_order_relaxed)||!motionInput.active||!in.stage.known||InShapeForm()||gamestate::MenuOpen())return films;
+    const auto gear=gamestate::MeleeEquipment();
+    const auto now=GetTickCount64();
+    const auto session=gamestate::LocalPlayer();
+    std::lock_guard lock(bottleWeaponMutex);
+    for(int h=0;h<2;++h){
+        const auto& w=bottleWeapons[h];
+        if(!w.valid||now<w.at||now-w.at>100||!in.tracked[h])continue;
+        const auto item=weaponblood::Item(gear,h);
+        if(!item)continue;
+        const auto& b=w.blade;
+        const auto palm=in.stage.World(in.hand[h^1].p);
+        const auto amount=weaponblood::Sample(session,item,now,b.base,b.tip,
+            in.tracked[h^1]&&!interactionOutput.Holding(h^1)?&palm:nullptr);
+        films[h]={b.base,amount,true};
+    }
+    return films;
+}
+void PaintBlades(ID3D12GraphicsCommandList* list,ID3D12Resource* src,unsigned eye,const std::array<BladeFilm,2>& films){
+    const auto& world=viewWorld[eye];const auto& depth=turnDepths[eye];
+    if(!world.ok||!depth.ok||!(world.nearPlane>0)||!stageWorld.valid||!(stageWorld.upm>=1&&stageWorld.upm<=12))return;
+    if(!turnWarpTried){turnWarpTried=true;turnWarp.Initialize(device.Get(),turnFormat,&Say);}
+    if(!turnWarp.Ready())return;
+    const auto inv=math::Conjugate(world.turn);
+    const auto& f=views[eye].fov;
+    float projection[16];
+    math::Projection(f.angleLeft,f.angleRight,f.angleDown,f.angleUp,world.nearPlane,projection);
+    const auto desc=depth.texture->GetDesc(),target=src->GetDesc();
+    const float unit=1/stageWorld.upm;
+    std::vector<weaponblood::Draw> draws;
+    for(const auto& part:skel::WeaponSurfaces(motionInput.equipment)){
+        // Match against both hands, including a clean second weapon.
+        float best=.35f*.35f,amount=0;
+        for(const auto& film:films)if(film.held){
+            const auto offset=part.attachment*unit-film.base;
+            const float distance=math::Dot(offset,offset);
+            if(distance<best){best=distance;amount=film.amount;}
+        }
+        if(!amount)continue;
+        weaponblood::Draw draw;draw.mesh=part.mesh;
+        auto& k=draw.constants;
+        k={projection[0],projection[5],-projection[8],-projection[9],
+           float(desc.Width)*depth.scale[0]/float(target.Width),float(desc.Height)*depth.scale[1]/float(target.Height),
+           world.nearPlane*unit,amount};
+        for(int i=0;i<4;++i){
+            const auto* row=part.world.data()+4*i;
+            const auto p=math::Rotate(inv,(math::Vec{row[0],row[1],row[2]}-(i==3?world.at:math::Vec{}))*unit);
+            k[8+i]=p.x;k[12+i]=p.y;k[16+i]=p.z;
+        }
+        draws.push_back(std::move(draw));
+    }
+    if(draws.empty())return;
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition={src,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET};
+    list->ResourceBarrier(1,&barrier);
+    turnWarp.Blood(device.Get(),list,depth.texture.Get(),depth.format,src,eye,draws);
+    std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+    list->ResourceBarrier(1,&barrier);
+}
 potions::SceneDepth ArmorSceneDepth(unsigned source) {
     if(!IceArmorDepthWanted()||source>1||!turnDepths[source].ok||!viewWorld[source].ok||
        !stageWorld.valid||!(stageWorld.upm>=1&&stageWorld.upm<=12))return {};
@@ -9876,8 +9945,12 @@ bool Copy(ID3D12Resource* src,Eye& e,reshade::api::command_queue* rq) {
     // the picture: neither is in the scene's depth, so by turns the eye not
     // drawn lays its own over (TurnEye) instead of moving these with the
     // depth behind them.
+    const auto films=BladeFilms();
+    const bool blood=films[0].amount>0||films[1].amount>0;
+    stainedWeaponVisible.store(blood,std::memory_order_relaxed);
+    turnDepths[eye].ok=((keepDepth&&keepTurns)||IceArmorDepthWanted()||blood)&&KeepDepth(e.commands.Get(),int(eye));
+    if(blood)PaintBlades(e.commands.Get(),src,eye,films);
     turnKept[eye]=keepTurns&&KeepTurn(e.commands.Get(),src,int(eye),D3D12_RESOURCE_STATE_COPY_SOURCE);
-    turnDepths[eye].ok=((keepDepth&&turnKept[eye])||IceArmorDepthWanted())&&KeepDepth(e.commands.Get(),int(eye));
     // and where the game's effects were in it (TurnDepth::keepEffects)
     if(keepDepth&&turnDepths[eye].ok)KeepEffects(e.commands.Get(),int(eye));else turnWarp.ForgetEffects(int(eye));
     // The death screen's look, on the world only: under the game's interface and the killer's plate.
@@ -11291,6 +11364,7 @@ float ReplayProjShift() {
     return .5f*(off(views[0].fov)-off(views[1].fov));
 }
 bool TurnDepthWanted() {return StereoRendering()==1;}
+bool WeaponBloodDepthWanted(){return stainedWeaponVisible.load(std::memory_order_relaxed);}
 bool IceArmorDepthWanted(){const auto until=armorDepthUntil.load(std::memory_order_relaxed);return until&&GetTickCount64()<=until;}
 bool TurnDepthReady() {
     std::lock_guard lock(mutex);
@@ -13161,6 +13235,7 @@ void Shutdown(bool preserveResolution) {
     for(auto& layout:hapticLayouts)layout.store(0);hapticProfilesSaid={};
     for(auto& e:eyes){if(e.chain&&pDestroySwapchain)pDestroySwapchain(e.chain);e={};}
     mirrorSupported=mirrorMono=false;
+    stainedWeaponVisible.store(false,std::memory_order_relaxed);
     turnFrame=keepTurns=keepDepth=false;lastEyes={};viewBase={{{0,0,0,1},{0,0,0,1}}};viewWorld={};turnDepths={};turnCounts={};turnImages={};turnKept={};turnImagesFailed=turnWarpTried=false;turnWarp={};
     turnLayers={};layerKept={};turnTarget.Reset();layersFailed=false;deathPlate.Reset();plateWarp={};plateWarpTried=false;plateFollow={};deathLookCopy={};deathCorpseOk=false;bossWarp={};bossWarpTried=false;bossLookCopy={};placesKept={};placesKeptCount=0;
     turnCapture.left=0;turnCapture.buffer.Reset();turnCapture.size=0;turnCapture.list.Reset();turnCapture.allocator.Reset();

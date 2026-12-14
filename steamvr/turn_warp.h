@@ -1,5 +1,6 @@
 #pragma once
 #include "frame_math.h"
+#include "weapon_surface.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -150,8 +151,13 @@ inline constexpr uint32_t TurnNearBlock=16;
 inline constexpr std::array<float,9> TurnIdentity{1,0,0, 0,1,0, 0,0,1};
 
 class TurnWarp {
+    struct BloodUpload {
+        std::shared_ptr<const weaponblood::Mesh> mesh;
+        Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    };
+    std::vector<BloodUpload> bloodBuffers[2];
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root,depthRoot;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline,depthPipeline,layerPipeline;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline,depthPipeline,layerPipeline,bloodPipeline;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> sourceHeap,targetHeap,depthHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource> depthTarget;   // this eye's grid's own depth test, the target's size (R32 typeless: read by the next)
     Microsoft::WRL::ComPtr<ID3D12Resource> drawnDepthTarget;   // the drawn eye's grid's
@@ -223,6 +229,8 @@ public:
     // `homography` (this frame's image coordinates to the layer's; TurnIdentity
     // where it was drawn). Nothing is laid where the layer is not. at 0-3: its
     // own descriptor, two an eye, as the GPU may still read the others'.
+    void Blood(ID3D12Device*,ID3D12GraphicsCommandList*,ID3D12Resource*,DXGI_FORMAT,ID3D12Resource*,unsigned,
+               const std::vector<weaponblood::Draw>&);
     // backdrop: the layer carries an even backdrop (a menu's dim) under what it
     // shows; its least covered corner is taken as that backdrop and lifted out,
     // so only what was drawn over it is laid (the death camera's killer plate).

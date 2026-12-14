@@ -41,6 +41,7 @@
 #include "companion_ai.h"
 #include "../steamvr/transport.h"
 #include "../steamvr/boss_kill.h"
+#include "../steamvr/weapon_blood.h"
 #include "../steamvr/callback_ticket.h"
 #include "../steamvr/world_coordinates.h"
 #include "../steamvr/attack_speed.h"
@@ -49,7 +50,7 @@
 #include "../steamvr/weapon_heft.h"
 #include "../steamvr/hit_reactions.h"
 #include "../steamvr/haptic_impact.h"
-namespace gamestate {uint64_t LocalPlayer();bool MenuOpen();uint32_t HandsKey();uint32_t WeaponSet();
+namespace gamestate {framevr::dualwield::Equipment MeleeEquipment();uint64_t LocalPlayer();bool MenuOpen();uint32_t HandsKey();uint32_t WeaponSet();
     int32_t LeftDurability();bool RestoreLeftDurability(const D2RL::PluginContext*,int32_t);}
 namespace melee {
 namespace {
@@ -1362,6 +1363,8 @@ void ResolveContacts(const Request* batch,size_t n,const Server& local,uintptr_t
                         combat::PhysicalSwing(swing);
                         combat::NativeRolls(rolls);
                         if(contact.accepted)++accepted;else if(contact.resolved)++missed;else ++rejected;
+                        if(contact.accepted&&!remoteInput&&!claws&&!r.sample.bowBash)
+                            framevr::weaponblood::Hit(r.session,framevr::weaponblood::Item(gamestate::MeleeEquipment(),hand),GetTickCount64());
                         if(dual&&contact.accepted)++dualLanded[hand];
                         if(claws&&contact.accepted)++clawLanded[hand];
                         if(contact.resolved&&attackSpeed.load()){localCombat.cadence.Landed(r.session,r.at,cycle);landed.Insert(r.session,r.sweep.stroke,0);}
