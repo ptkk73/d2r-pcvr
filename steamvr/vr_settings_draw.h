@@ -18,7 +18,6 @@
 //   Card + Text / TextFit / Spans / IconText   the help card (CardTitle, Help, Strong styles)
 //   PresetCard / ReadoutBox / DrainBar / Pill
 //   End()                                      straight RGBA, CanvasWidth x CanvasHeight
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -122,10 +121,6 @@ constexpr float FontSize(TextStyle s){
     return sizes[size_t(s)];
 }
 constexpr float MinFontSize=22.f;   // the fit helpers never go below this
-// The language of the text drawn (a BCP 47 name, "en-us"): DirectWrite picks the fallback font for
-// what the embedded fonts lack (Cyrillic, CJK) by it, so Japanese reads in a Japanese face. The
-// runeword guide sets the game's (rune_guide_lang.h); a static string, never freed.
-inline std::atomic<const wchar_t*> textLocale{L"en-us"};
 // Swatch hues besides 0-360: Off (a slashed ring), By range (the outline's
 // red-orange-yellow range gradient) and none (no swatch in a value box).
 constexpr float SwatchOff=-1.f,SwatchNone=-2.f,SwatchByRange=-3.f;

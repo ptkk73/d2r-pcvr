@@ -360,25 +360,9 @@ struct Painter::Impl {
         const auto format=[&](Com<IDWriteTextFormat>& out,const wchar_t* family,DWRITE_FONT_WEIGHT weight,float size){
             return SUCCEEDED(dwrite->CreateTextFormat(family,fonts,weight,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"en-us",out.Put()));
         };
-        // Text the embedded fonts lack: Cyrillic in Alegreya Sans (Cinzel has none), so a Russian
-        // heading keeps the menu's look; the rest (CJK) in the system's fonts, chosen by the text's
-        // language (textLocale). Without the builder, DirectWrite's own system fallback still applies.
-        Com<IDWriteFontFallbackBuilder> fallbackBuilder;Com<IDWriteFontFallback> systemFallback,fallback;
-        if(SUCCEEDED(dwrite->CreateFontFallbackBuilder(fallbackBuilder.Put()))){
-            const DWRITE_UNICODE_RANGE cyrillic{0x0400,0x052F};
-            const wchar_t* alegreya[]={L"Alegreya Sans"};
-            if(SUCCEEDED(fallbackBuilder->AddMapping(&cyrillic,1,alegreya,1,fonts,nullptr,nullptr,1.f))&&
-               SUCCEEDED(dwrite->GetSystemFontFallback(systemFallback.Put()))&&
-               SUCCEEDED(fallbackBuilder->AddMappings(systemFallback)))
-                fallbackBuilder->CreateFontFallback(fallback.Put());
-        }
         for(size_t i=0;i<size_t(TextStyle::Count);++i)
         {
             if(!format(styles[i],StyleSpecs[i].family,StyleSpecs[i].weight,FontSize(TextStyle(i)))){error="CreateTextFormat failed";return false;}
-            if(fallback){
-                Com<IDWriteTextFormat1> one;
-                if(SUCCEEDED(styles[i]->QueryInterface(IID_PPV_ARGS(one.Put()))))one->SetFontFallback(fallback);
-            }
             UINT32 index=0;BOOL exists=FALSE;Com<IDWriteFontFamily1> family;Com<IDWriteFont> font;
             if(SUCCEEDED(fonts->FindFamilyName(StyleSpecs[i].family,&index,&exists))&&exists&&SUCCEEDED(fonts->GetFontFamily(index,family.Put()))&&
                SUCCEEDED(family->GetFirstMatchingFont(StyleSpecs[i].weight,DWRITE_FONT_STRETCH_NORMAL,DWRITE_FONT_STYLE_NORMAL,font.Put()))){
@@ -490,15 +474,13 @@ struct Painter::Impl {
     IDWriteTextLayout* Layout(std::string_view utf8,TextStyle style,float w,float h,bool wrap,Align align,float size){
         const float px=size>0?size:FontSize(style);
         std::string key;key.reserve(utf8.size()+40);key.append(utf8);
-        const wchar_t* locale=textLocale.load();
-        char tail[128];std::snprintf(tail,sizeof tail,"\x1f%d|%.1f|%.1f|%d|%d|%.2f|%ls",int(style),w,h,int(wrap),int(align),px,locale);key+=tail;
+        char tail[96];std::snprintf(tail,sizeof tail,"\x1f%d|%.1f|%.1f|%d|%d|%.2f",int(style),w,h,int(wrap),int(align),px);key+=tail;
         if(auto it=layouts.find(key);it!=layouts.end())return it->second;
         if(layouts.size()>1500)layouts.clear();
         const std::wstring wide=Wide(utf8);Com<IDWriteTextLayout> layout;
         if(FAILED(dwrite->CreateTextLayout(wide.c_str(),UINT32(wide.size()),styles[size_t(style)],std::max(w,1.f),std::max(h,1.f),layout.Put())))return nullptr;
         const DWRITE_TEXT_RANGE all{0,UINT32(wide.size())};
         layout->SetTypography(lining,all);
-        layout->SetLocaleName(locale,all);
         if(size>0)layout->SetFontSize(px,all);
         layout->SetTextAlignment(align==Align::Center?DWRITE_TEXT_ALIGNMENT_CENTER:align==Align::Trailing?DWRITE_TEXT_ALIGNMENT_TRAILING:DWRITE_TEXT_ALIGNMENT_LEADING);
         layout->SetParagraphAlignment(wrap?DWRITE_PARAGRAPH_ALIGNMENT_NEAR:DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -883,7 +865,6 @@ TextSize Painter::Spans(const Span* spans,size_t count,TextStyle style,RectF box
     if(FAILED(i.dwrite->CreateTextLayout(wide.c_str(),UINT32(wide.size()),i.styles[size_t(style)],box.w,box.h,layout.Put())))return t;
     const float px=FontSize(style);
     layout->SetTypography(i.lining,{0,UINT32(wide.size())});
-    layout->SetLocaleName(textLocale.load(),{0,UINT32(wide.size())});
     layout->SetTextAlignment(align==Align::Center?DWRITE_TEXT_ALIGNMENT_CENTER:align==Align::Trailing?DWRITE_TEXT_ALIGNMENT_TRAILING:DWRITE_TEXT_ALIGNMENT_LEADING);
     layout->SetParagraphAlignment(wrap?DWRITE_PARAGRAPH_ALIGNMENT_NEAR:DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     layout->SetWordWrapping(wrap?DWRITE_WORD_WRAPPING_WRAP:DWRITE_WORD_WRAPPING_NO_WRAP);

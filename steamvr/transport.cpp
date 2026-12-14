@@ -743,7 +743,7 @@ struct RuneJob {
 };
 using RunePixels=std::vector<uint8_t>;
 LatestWorker<RuneJob,RunePixels> runePainter([](const RuneJob& job){
-    thread_local auto painter=std::make_unique<settings::draw::Painter>();
+    thread_local auto painter=std::make_unique<runeguide::paint::Painter>();   // the guide's own painter (rune_guide_paint.h)
     if(!painter->Ready()||!painter->Begin())return RunePixels{};
     if(job.runeBook){
         auto browser=job.browser;

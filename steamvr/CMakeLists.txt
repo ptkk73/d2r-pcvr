@@ -186,7 +186,7 @@ add_executable(late-wait-test late_wait_test.cpp)
 target_include_directories(d2rl-pcvr PRIVATE ${ROOT}/shared ${ROOT}/external/flatvr ${ROOT}/external/bodywalk ${ROOT}/external/reshade/include ${CMAKE_CURRENT_SOURCE_DIR} ${OPENXR_SDK}/include)
 target_link_libraries(d2rl-pcvr PRIVATE d2rcam minhook user32 gdi32 framevr-runtime)
 # VR Settings drawing layer: Direct2D + DirectWrite with the embedded menu fonts.
-target_sources(d2rl-pcvr PRIVATE vr_settings_draw.cpp vr_settings_assets.rc)
+target_sources(d2rl-pcvr PRIVATE vr_settings_draw.cpp vr_settings_assets.rc rune_guide_paint.cpp)
 target_link_libraries(d2rl-pcvr PRIVATE d2d1 dwrite windowscodecs ole32)
 set_target_properties(d2rl-pcvr PROPERTIES PREFIX "")
 # Compile-check the retained desktop settings editor explicitly. It is not part

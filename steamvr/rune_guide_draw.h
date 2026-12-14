@@ -4,7 +4,7 @@
 #include "rune_guide_lang.h"
 #include "collection_view.h"
 #include "loot_beams.h"
-#include "vr_settings_draw.h"
+#include "rune_guide_paint.h"
 #include <algorithm>
 #include <sstream>
 #include <vector>
@@ -232,9 +232,9 @@ inline CubePlan Plan(const std::vector<int>& sockets,const Snapshot& stock){
     return result;
 }
 
-inline void Order(settings::draw::Painter& p,std::string_view names,const std::vector<int>& sockets,
-                  const Snapshot& stock,settings::draw::RectF box){
-    using namespace settings::draw;
+inline void Order(paint::Painter& p,std::string_view names,const std::vector<int>& sockets,
+                  const Snapshot& stock,paint::RectF box){
+    using namespace paint;
     (void)names;   // each socket's rune by its own name, which may hold a space in some languages
     const auto plan=Plan(sockets,stock);
     auto remaining=stock.counts;
@@ -261,8 +261,8 @@ inline int Missing(const std::vector<int>& sockets,const Snapshot& stock){
     for(int n:sockets)if(--left[n]<0)++missing;
     return missing;
 }
-inline settings::draw::Color Status(int missing,bool cube=false){
-    using settings::draw::Color;
+inline paint::Color Status(int missing,bool cube=false){
+    using paint::Color;
     return missing<0?Color::Quiet:missing==0?Color::Text:cube?Color::Changed:Color::Danger;
 }
 inline std::string RuneLabel(int n){
@@ -272,9 +272,9 @@ inline std::string RuneLabel(int n){
 inline std::string GemLabel(int index){
     return lang::Gem((index-11)/6,(index-11)%6);
 }
-struct CubeLine {std::string text;settings::draw::Color color;};
+struct CubeLine {std::string text;paint::Color color;};
 inline std::vector<CubeLine> Instructions(const Page& word,const Snapshot& stock){
-    using settings::draw::Color;
+    using paint::Color;
     std::vector<CubeLine> lines;
     using lang::Tr;
     if(!stock.known)return {{Tr("Inventory and stash counts unavailable"),Color::Quiet}};
@@ -338,8 +338,8 @@ inline bool Varies(std::string_view line){
 // "make it feel more diablo like"): the game's warm stone under a cast-bronze frame
 // with a red gem in each corner, as the mod's own settings panel and the game's
 // panels are dressed. Content keeps 12 px clear of the frame.
-inline void Tome(settings::draw::Painter& p){
-    using namespace settings::draw;
+inline void Tome(paint::Painter& p){
+    using namespace paint;
     p.Fill({0,0,1280,1024},Color::Ink);
     p.Stone({12,12,1256,1000},Color::Stone,.30f);
     p.Outline({1,1,1278,1022},Color::FrameA,2);
@@ -355,30 +355,23 @@ inline void Tome(settings::draw::Painter& p){
     }
 }
 // A bronze rule across the page, in place of a flat gold line.
-inline void Rule(settings::draw::Painter& p,float x0,float x1,float y){
-    using namespace settings::draw;
+inline void Rule(paint::Painter& p,float x0,float x1,float y){
+    using namespace paint;
     p.Line(x0,y,x1,y,Color::FrameA,3);
     p.Line(x0,y-1.5f,x1,y-1.5f,Color::FrameHi,1);
 }
 // The legend under a list, in the same colour words as the runes.
-inline void Legend(settings::draw::Painter& p,float y,float h){
-    using namespace settings::draw;
+inline void Legend(paint::Painter& p,float y,float h){
+    using namespace paint;
     p.TextFit(lang::Tr("White = held"),TextStyle::Strong,{24,y,410,h},Color::Text,Align::Center);
     p.TextFit(lang::Tr("Orange = the Cube can make it"),TextStyle::Strong,{434,y,412,h},Color::Changed,Align::Center);
     p.TextFit(lang::Tr("Red = missing"),TextStyle::Strong,{846,y,410,h},Color::Danger,Align::Center);
 }
 
-// While a guide page paints: the painter's text language is the game's, for the fallback fonts of
-// Cyrillic and CJK text; the language before it comes back after.
-struct GuideLocale {
-    const wchar_t* before=settings::draw::textLocale.exchange(lang::Locale());
-    ~GuideLocale(){settings::draw::textLocale.store(before);}
-};
-
 // The same layout drives laser hit testing and the background painter.
 inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
-                   settings::draw::Painter* painter=nullptr,float x=-1,float y=-1,bool click=false){
-    using namespace settings::draw;
+                   paint::Painter* painter=nullptr,float x=-1,float y=-1,bool click=false){
+    using namespace paint;
     std::vector<int> rows,missing(book.size());
     std::vector<bool> cube(book.size());
     for(int i=0;i<int(book.size());++i){
@@ -418,7 +411,6 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
     else state.cubePage=-1;
     if(!painter)state.hover=0;
     using lang::Tr;
-    const GuideLocale locale;
     // Controls are the game's chamfered sockets (crimson when chosen, as a picked tab);
     // a runeword card is a recess like a stash cell, its rim lit under the laser.
     auto button=[&](int id,RectF r,const std::string& label,bool enabled=true,bool chosen=false){
@@ -578,18 +570,18 @@ inline void Browse(const Book& book,Browser& state,const Snapshot& stock,
 // A runeword named on a guide page, where the trigger opens its page in the
 // browser. Painting and the laser's hit test run the same layout code: with no
 // painter it only measures.
-struct Link {settings::draw::RectF box;std::string name,accepted;};
+struct Link {paint::RectF box;std::string name,accepted;};
 struct MaybePaint {
-    settings::draw::Painter* p=nullptr;
-    using RectF=settings::draw::RectF;using Color=settings::draw::Color;
-    using TextStyle=settings::draw::TextStyle;using Align=settings::draw::Align;
+    paint::Painter* p=nullptr;
+    using RectF=paint::RectF;using Color=paint::Color;
+    using TextStyle=paint::TextStyle;using Align=paint::Align;
     void Fill(RectF r,Color c,float alpha=1.f){if(p)p->Fill(r,c,alpha);}
     void Stone(RectF r,Color c,float texture){if(p)p->Stone(r,c,texture);}
     void TextFit(std::string_view s,TextStyle style,RectF box,Color c,Align align=Align::Leading){if(p)p->TextFit(s,style,box,c,align);}
     void Line(float x0,float y0,float x1,float y1,Color c,float width=1.f){if(p)p->Line(x0,y0,x1,y1,c,width);}
 };
 inline void PaintPotential(MaybePaint p,const Recipes& words,const Snapshot& stock,std::vector<Link>* links=nullptr){
-    using namespace settings::draw;
+    using namespace paint;
     using lang::Tr;
     const auto& limits=stock.limits;
     const int maximum=stock.maximum?stock.maximum:std::max({limits[0],limits[2],limits[4]});
@@ -679,8 +671,8 @@ inline std::string RollValue(const Roll& r,int value){
     constexpr const char* fractions[]={"",".125",".25",".375",".5",".625",".75",".875"};
     return (r.negative?"-":"")+std::to_string(value/r.scale)+fractions[value%r.scale]+r.suffix;
 }
-inline void PaintRolls(settings::draw::Painter& p,const Evaluation& result){
-    using namespace settings::draw;
+inline void PaintRolls(paint::Painter& p,const Evaluation& result){
+    using namespace paint;
     using lang::Tr;
     Tome(p);
     p.TextFit(lang::Word(result.record,result.name),TextStyle::Title,{34,20,840,72},Color::Gold);
@@ -723,8 +715,8 @@ inline void PaintRolls(settings::draw::Painter& p,const Evaluation& result){
 
 // The tag a hovered rune, base or runeword shows before anything opens: a
 // small stone plate in the stash's own gold, read at a glance from the item.
-inline void PaintHint(settings::draw::Painter& p,const Snapshot& stock){
-    using namespace settings::draw;
+inline void PaintHint(paint::Painter& p,const Snapshot& stock){
+    using namespace paint;
     using lang::Tr;
     const auto type=lang::Types(stock.types.substr(0,stock.types.find(' ')));
     const std::string name=!stock.evaluation.name.empty()?lang::Word(stock.evaluation.record,stock.evaluation.name):
@@ -741,7 +733,7 @@ inline void PaintHint(settings::draw::Painter& p,const Snapshot& stock){
 }
 
 inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,std::vector<Link>* links=nullptr) {
-    using namespace settings::draw;
+    using namespace paint;
     struct Row {const Recipe* word;int missing;};
     std::vector<Row> rows;
     int complete=0;
@@ -795,8 +787,7 @@ inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,st
     if(p.p)Rule(*p.p,24,1256,954);
     if(stock.known&&p.p)Legend(*p.p,960,54);
 }
-inline void Paint(settings::draw::Painter& p,const Recipes& words,const Snapshot& stock) {
-    const GuideLocale locale;
+inline void Paint(paint::Painter& p,const Recipes& words,const Snapshot& stock) {
     if(stock.hint){PaintHint(p,stock);return;}
     if(!stock.evaluation.name.empty()){PaintRolls(p,stock.evaluation);return;}
     if(stock.quality){PaintPotential({&p},words,stock);return;}

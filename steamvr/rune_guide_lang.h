@@ -9,8 +9,8 @@
 // below, one row per English text. The language is the game's: the plugin reads a few item-runes
 // strings through the loader's localization service and picks the language whose texts match
 // (vr/gamestate.cpp, ReadGuideLanguage). Without the file, or before the language is known, the
-// guide is in English. Fonts: the painter's embedded Latin fonts, DirectWrite falls back to the
-// system's for Cyrillic and CJK; Locale() names the language for that fallback.
+// guide is in English. Fonts: the painter's embedded Latin fonts; for Cyrillic and CJK DirectWrite
+// falls back to Windows' own fonts (the shared painter is left as it is).
 #include <algorithm>
 #include <array>
 #include <atomic>
