@@ -35,6 +35,8 @@ int main(){
     Check(OnSheet(with({"UISwitcher","AdvancedStatsPanel"}))&&OnSheet(with({"AdvancedStatsPanel","CharacterStatsPanel"})),
           "Advanced Stats (the stats button's Start) stays on the leather, even should the game close UISwitcher for it");
     Check(!OnSheet(with({"QuestLogPanelExpansion"})),"the quest log alone keeps its own handheld book");
+    Check(OnSheet(with({"UISwitcher","PauseLayoutGarden"})),"the Save and Exit tab of the tabbed menu stays on the leather");
+    Check(!OnSheet(with({"PauseLayoutGarden"})),"the pause menu on its own keeps the room panel");
     Check(!OnSheet(Names{"PauseLayout"})&&!OnSheet(Names{"CharacterSelectPanel","MainMenuPanel"}),"pause and title menus are not on it");
 
     // Right B: the mod closes the menu only when the game left the press unanswered,
