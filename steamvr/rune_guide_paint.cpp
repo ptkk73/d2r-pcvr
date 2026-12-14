@@ -551,11 +551,11 @@ struct Painter::Impl {
     }
     // The control plate: idle, chosen, locked, chosen+locked,
     // primary or danger, plus the pressed band. Rings and marks are separate.
-    void Plate(D2D1_RECT_F r,bool chosen,bool off,bool pressed,draw::Plate kind=draw::Plate::Socket){
+    void Plate(D2D1_RECT_F r,bool chosen,bool off,bool pressed,paint::Plate kind=paint::Plate::Socket){
         constexpr float c=6;
         auto shape=Chamfer(r,c);if(!shape)return;
         const float cx=(r.left+r.right)/2,w=r.right-r.left;
-        if(kind==draw::Plate::Primary&&!off){
+        if(kind==paint::Plate::Primary&&!off){
             rt->FillGeometry(shape,Vertical(plate,r.top,r.bottom));
             Bevel(r,c,PlateHiTop,PlateHiLeft,FrameA,FrameC);
             auto rim=Chamfer({r.left+1.2f,r.top+1.2f,r.right-1.2f,r.bottom-1.2f},c-.5f);
@@ -580,7 +580,7 @@ struct Painter::Impl {
         }else{
             rt->FillGeometry(shape,Token(Color::IdleFill));
             Bevel(r,c,BevelTop,BevelLeft,Ink,Ink);
-            if(kind==draw::Plate::Danger){   // inset 0 0 0 2px #6A2018 over the bevel
+            if(kind==paint::Plate::Danger){   // inset 0 0 0 2px #6A2018 over the bevel
                 auto rim=Chamfer({r.left+1,r.top+1,r.right-1,r.bottom-1},c-.4f);rt->DrawGeometry(rim,Solid(DangerRim),2);
             }
         }
