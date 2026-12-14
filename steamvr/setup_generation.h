@@ -11,14 +11,15 @@
 //
 // Bump Current, here and in setup_generation.py, with a line below, whenever Setup installs or changes anything
 // the DLL alone does not carry: the loader, layouts, shaders, prepared art, Windows settings it needs.
+//   5  2026-12-14  Runeword guide text in every game language (rune_guide_text.tsv beside the plugin)
 //   4  2026-12-14  Runeword catalog with each word's ladder seasons (collection.tsv's ladder column)
 //   3  2026-12-08  D2RLoader 1.4.1-beta, from its GitHub release
 //   2  2026-12-05  Depth-based grip targeting shaders, including D2R_GripSurface.fxh
 //   1  2026-12-03  D2RLoader 1.4.0-beta, Control Flow Guard on for D2RLoader.exe (#649)
 namespace framevr::setupgen {
-inline constexpr int Current = 4;
+inline constexpr int Current = 5;
 // What the current generation needs that an older Setup did not put there, for the player.
-inline constexpr const char* Needs = "the runeword catalog with ladder seasons";
+inline constexpr const char* Needs = "the runeword guide in your game's language";
 
 // The generation an install record says Setup installed: its "setup_generation" number, 0 when the record has none
 // (every Setup before generations were recorded), -1 when there is no record.

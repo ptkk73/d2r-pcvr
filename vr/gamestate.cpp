@@ -72,6 +72,8 @@
 #include "collection_store.h"
 #include "runeword_rolls.h"
 #include "rune_stock.h"
+#include "rune_guide_lang.h"
+#include <filesystem>
 #include "quick_items.h"
 #include "../steamvr/collection_view.h"
 #include <sstream>
@@ -736,6 +738,50 @@ void ReadNoticeTexts() {
     std::lock_guard lock(noticeMutex);std::memcpy(noticeTexts,texts,sizeof texts);
 }
 
+// On the UI thread: the runeword guide's language, the game's own (rune_guide_lang.h; owner
+// 2026-12-14: "make it current language dependent"). Its text, rune_guide_text.tsv beside the
+// plugin, is read once; then a few item-runes strings in the game's language, re-read now and
+// then so a language change follows, pick the language whose texts they equal.
+void ReadGuideLanguage() {
+    namespace lang=framevr::runeguide::lang;
+    static uint64_t at=0;
+    static bool tried=false;
+    static int told=-2;
+    const auto now=GetTickCount64();
+    if(at&&now-at<5000)return;
+    at=now;
+    if(!tried){
+        tried=true;
+        HMODULE module=nullptr;
+        wchar_t path[MAX_PATH*4]{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&ReadGuideLanguage),&module);
+        GetModuleFileNameW(module,path,DWORD(std::size(path)));
+        const auto* text=lang::Load(std::filesystem::path(path).parent_path()/L"rune_guide_text.tsv");
+        char line[200];
+        std::snprintf(line,sizeof line,text?"Rune guide: game text loaded (%zu lines, %zu language probes)":
+                      "Rune guide: rune_guide_text.tsv not beside the plugin; the guide stays in English (run Setup)",
+                      text?text->lines:size_t(0),text?text->probes.size():size_t(0));
+        framevr::logging::Write(line);
+    }
+    const auto* text=lang::loaded.load();
+    if(!text||text->probes.empty()||!g_strings||!g_strings->getStringByKey)return;
+    std::vector<std::string> values;
+    for(const auto& key:text->probes){
+        char value[512]{};
+        if(g_strings->getStringByKey(g_ctx,("d2r:"+key).c_str(),value,sizeof value,nullptr)!=Localization::Result::Success)return;
+        values.emplace_back(value);
+    }
+    const int found=text->Detect(values);
+    if(found>=0)lang::current.store(found);
+    if(found!=told){
+        told=found;
+        char line[160];
+        std::snprintf(line,sizeof line,"Rune guide: language %s",found>=0?lang::Codes[found]:"not recognised; keeping the last one");
+        framevr::logging::Write(line);
+    }
+}
+
 // On the UI thread, diagnostic: which of the stash's own widgets this loader reports, and their
 // rects, while the stash is open - logged when they change. The Collection needs to know which
 // native tab is chosen (Gems / Materials / Runes have no grid) and the shared page; the loader
@@ -1244,6 +1290,7 @@ void __cdecl ReadItems(const PluginContext* ctx, void* token) noexcept {
     MaintainToolbar(ctx);
     ReadAdvancedStats();
     ReadNoticeTexts();
+    ReadGuideLanguage();
     const auto now=GetTickCount64(),mapAt=g_menuMapAt.load();
     const bool mapWanted=mapAt&&now>=mapAt&&now-mapAt<400;
     // Every menu stops the map, the held tabbed menu too: no game map is ever open under a menu

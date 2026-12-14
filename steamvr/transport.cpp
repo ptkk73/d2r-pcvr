@@ -1465,9 +1465,15 @@ std::shared_ptr<const runeguide::Book> runeBook;
 runeguide::Snapshot runeSource;
 respecbutton::Spot runeSpot;
 // The recipe list the guide's pages draw from (the painter and the laser's links share it).
+// Both are made in the game's language, and made again when it changes (rune_guide_lang.h).
+int runeBookLanguage=-1;
 const std::shared_ptr<const runeguide::Recipes>& RuneRecipes(){
     static std::shared_ptr<const runeguide::Recipes> recipes;
-    if(!recipes||recipes->empty())recipes=std::make_shared<const runeguide::Recipes>(runeguide::Catalog(collection::TabLibrary()));
+    static int language=-1;
+    if(!recipes||recipes->empty()||language!=runeguide::lang::Current()){
+        language=runeguide::lang::Current();
+        recipes=std::make_shared<const runeguide::Recipes>(runeguide::Catalog(collection::TabLibrary()));
+    }
     return recipes;
 }
 uint64_t runeUntil=0;
@@ -3404,8 +3410,10 @@ void MenuPointer(const menus::Pad& controls) {
         if(runeY>=92.f)for(const auto& link:runeguide::Links(*RuneRecipes(),runeSource))
             if(x>=link.box.x&&x<link.box.x+link.box.w&&runeY>=link.box.y&&runeY<link.box.y+link.box.h){word=link.name;break;}
         if(runeY<92.f||!word.empty()){
-            if(!runeBook||runeBook->empty())
+            if(!runeBook||runeBook->empty()||runeBookLanguage!=runeguide::lang::Current()){
+                runeBookLanguage=runeguide::lang::Current();
                 runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
+            }
             runeBrowser={};runeBrowser.open=true;
             if(!word.empty()){
                 runeBrowser.entry=runeguide::PageOf(*runeBook,word,runeSource.types);

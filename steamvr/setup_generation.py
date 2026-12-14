@@ -6,8 +6,8 @@ folder is behind; dev_sync.py (Sync-Dev.cmd) checks a developer's game folder an
 Bump it, in both files, whenever Setup installs or changes anything the DLL alone does not carry.
 """
 
-CURRENT = 4
-NEEDS = 'the runeword catalog with ladder seasons'
+CURRENT = 5
+NEEDS = "the runeword guide in your game's language"
 KEY = 'setup_generation'
 
 

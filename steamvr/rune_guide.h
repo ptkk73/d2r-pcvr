@@ -89,11 +89,13 @@ struct Roll {
     std::string label,suffix;
     int low=0,high=0,value=0,scale=1;
     bool known=false,negative=false;
+    std::string code,param;   // its runes.txt property and parameter: the guide words it in the game's language
     bool operator==(const Roll&)const=default;
 };
 struct Evaluation {
     std::string name,message;
     std::vector<Roll> rolls;
+    uint32_t record=0;   // the runeword's Runes row: the guide names it in the game's language
     bool operator==(const Evaluation&)const=default;
 };
 struct Snapshot {
