@@ -8,9 +8,8 @@
 // Tir). So the stack comes from the unit itself: its quantity stat. A slot the
 // player emptied keeps its unit at quantity 0, and counts nothing.
 //
-// The stat is trusted only once it is seen in use: some stone on those tabs reads
-// above zero. Before that (no unit list, an older game) the SDK's quantity
-// stands, as before, so a failed read never empties the guide.
+// Each tab slot must prove its own quantity. The SDK placeholder is also
+// present on empty slots, even if every stack is empty or still loading.
 #include <vector>
 
 namespace framevr::runeguide::stock {
@@ -24,13 +23,13 @@ struct Stone {
 // True when the tabs' stacks can be read from the units.
 inline bool StacksReadable(const std::vector<Stone>& stones) {
     for(const auto& s:stones)
-        if(s.advancedTab&&s.unitRead&&s.quantityStat>0)return true;
+        if(s.advancedTab&&s.unitRead&&s.quantityStat>=0)return true;
     return false;
 }
 // The stones one entry stands for.
 inline int Count(const Stone& s,bool stacksReadable) {
     if(!s.loose)return 0;
-    if(s.advancedTab&&stacksReadable)return s.unitRead&&s.quantityStat>0?s.quantityStat:0;
+    if(s.advancedTab)return stacksReadable&&s.unitRead&&s.quantityStat>0?s.quantityStat:0;
     return s.sdkQuantity>1?s.sdkQuantity:1;
 }
 }

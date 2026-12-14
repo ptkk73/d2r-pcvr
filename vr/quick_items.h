@@ -20,13 +20,4 @@ const char* UseResultName(UseResult);
 UseResult UseClientItem(uint64_t session,const ClientItem&,uint32_t* seen=nullptr,unsigned capacity=0,unsigned* count=nullptr);
 // Whether the client's inventory list still holds it; false when the list can't be read.
 bool HoldsClientItem(uint64_t session,const ClientItem&,bool& holds);
-// The rune guide's stack sizes (vr/gamestate.cpp TallyStones). The stash's
-// Gems / Materials / Runes tabs keep one unit per kind of stone, and the
-// SDK copy reads its quantity as 1 whatever the stack (owner's 2026-12-14 log
-// against his save: four Tal read as one). The save keeps the count in the
-// unit's position field; so read the unit itself: its quantity stat (70) and
-// its static path's x and y, by runtime id. Values only, never pointers.
-struct ClientStack {uint32_t runtimeId=0,classId=0;int quantityStat=0,pathX=-1,pathY=-1;};
-// False when the list cannot be read. UI thread.
-bool ClientStacks(uint64_t session,ClientStack* out,unsigned capacity,unsigned& count);
 }

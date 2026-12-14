@@ -726,25 +726,6 @@ inline void PaintRolls(paint::Painter& p,const Evaluation& result,bool interacti
               {32,934,1216,70},Color::Quiet,Align::Center);
 }
 
-// The tag a hovered rune, base or runeword shows before anything opens: a
-// small stone plate in the stash's own gold, read at a glance from the item.
-inline void PaintHint(paint::Painter& p,const Snapshot& stock){
-    using namespace paint;
-    using lang::Tr;
-    const auto type=lang::Types(stock.types.substr(0,stock.types.find(' ')));
-    const std::string name=!stock.evaluation.name.empty()?lang::Word(stock.evaluation.record,stock.evaluation.name):
-        stock.rune?RuneLabel(stock.rune):stock.sockets?Tr("{0} sockets",{std::to_string(stock.sockets)}):type;
-    const char* what=Tr(!stock.evaluation.name.empty()?"Runeword rolls":stock.rune?"Runewords with this rune":
-        stock.quality?"Socket potential":"Runewords for this base");
-    Tome(p);
-    p.Fill({40,40,1200,944},Color::StashNiche,.55f);
-    p.TextRgb(name,TextStyle::Title,170,{60,90,1160,260},Rgb(Color::Gold),Align::Center);
-    Rule(p,140,1140,380);
-    p.TextRgb(what,TextStyle::Label,96,{60,420,1160,200},Rgb(Color::Text),Align::Center);
-    p.TextRgb(Tr(stock.ground?"Pick it up to open the guide":"Pull the trigger here to open"),
-              TextStyle::Strong,104,{60,690,1160,220},Rgb(stock.ground?Color::Quiet:Color::Text),Align::Center);
-}
-
 inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,std::vector<Link>* links=nullptr) {
     using namespace paint;
     struct Row {const Recipe* word;int missing;};
@@ -802,7 +783,6 @@ inline void PaintList(MaybePaint p,const Recipes& words,const Snapshot& stock,st
     if(stock.known&&p.p)Legend(*p.p,960,54);
 }
 inline void Paint(paint::Painter& p,const Recipes& words,const Snapshot& stock) {
-    if(stock.hint){PaintHint(p,stock);return;}
     if(!stock.evaluation.name.empty()){PaintRolls(p,stock.evaluation,stock.interactive);return;}
     if(stock.quality){PaintPotential({&p},words,stock);return;}
     PaintList({&p},words,stock);
@@ -810,7 +790,7 @@ inline void Paint(paint::Painter& p,const Recipes& words,const Snapshot& stock) 
 // The runewords the laser can open on an open guide page, in canvas pixels.
 inline std::vector<Link> Links(const Recipes& words,const Snapshot& stock){
     std::vector<Link> links;
-    if(stock.hint||!stock.evaluation.name.empty())return links;
+    if(!stock.evaluation.name.empty())return links;
     if(stock.quality)PaintPotential({},words,stock,&links);
     else PaintList({},words,stock,&links);
     return links;
