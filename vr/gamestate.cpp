@@ -891,26 +891,63 @@ std::mutex g_tabStackMutex;
 uint64_t g_tabGeneration=0,g_tabReadAt=0,g_tabStackQueuedAt=0;
 std::vector<TabStack> g_tabStacks,g_tabStackAsk;
 
+// How the game keeps a stash slot's count (owner 2026-12-14: "please find out how
+// to reliably tell which runes my character has"). The Advanced Stash's Gems /
+// Materials / Runes pages (Reign of the Warlock) hold one item unit per kind of
+// stone, and keep it there at count 0 once emptied. Runes are not stackable items
+// (misc.txt: stackable=0, AdvancedStashStackable=1), so the slot has no quantity
+// stat - 70 read 0 on his four Tal - and the SDK calls every slot quantity 1. The
+// count is one byte of the slot unit's item data: the game's own slot-count
+// getter is "mov rax,[rcx+10h]; movzx eax,byte ptr [rax+9Ch]; ret" (also read by
+// MadMike616's d2rl-rune-gem-quick-upgrade plugin, which withdraws from these
+// slots). The save writes the same number in the item's x field (his save: Tal 4,
+// Tir 0, Hel 0). It is read live from memory, never from the save. The getter's
+// bytes are checked first (at its 3.4 RVA, else anywhere in the game's code); on a
+// build without them the count is unknown, never guessed.
+constexpr uint64_t SlotCountRva=0x46D9A8;
+constexpr uint8_t SlotCountSig[]={0x48,0x8B,0x41,0x10,0x0F,0xB6,0x80,0x9C,0x00,0x00,0x00,0xC3};
+constexpr uintptr_t SlotItemData=0x10,SlotCountOffset=0x9C;
+const char* g_slotCountHow="unchecked";
+bool FindInGameCode(const uint8_t* bytes,size_t size){
+    const auto base=reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    if(!base)return false;
+    const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if(dos->e_magic!=IMAGE_DOS_SIGNATURE)return false;
+    const auto nt=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+dos->e_lfanew);
+    if(nt->Signature!=IMAGE_NT_SIGNATURE)return false;
+    auto section=IMAGE_FIRST_SECTION(nt);
+    int found=0;
+    for(unsigned s=0;s<nt->FileHeader.NumberOfSections;++s,++section){
+        if(!(section->Characteristics&IMAGE_SCN_MEM_EXECUTE)||section->Misc.VirtualSize<size)continue;
+        const auto start=base+section->VirtualAddress;
+        const auto end=start+section->Misc.VirtualSize-size;
+        for(auto p=start;p<=end&&found<2;++p)if(*p==bytes[0]&&std::memcmp(p,bytes,size)==0)++found;
+    }
+    return found==1;
+}
+bool FindSlotCountGetter(){
+    __try{return FindInGameCode(SlotCountSig,sizeof SlotCountSig);}
+    __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+bool CheckSlotCount(){
+    if(d2rsig::Check(SlotCountRva,SlotCountSig,sizeof SlotCountSig)){g_slotCountHow="game getter at its RVA";return true;}
+    if(FindSlotCountGetter()){g_slotCountHow="game getter found in the game's code";return true;}
+    g_slotCountHow="game getter NOT found: tab counts unknown";
+    return false;
+}
+bool SlotCountKnown(){
+    static const bool known=CheckSlotCount();
+    return known;
+}
 void __cdecl ReadNativeStack(const PluginContext*,void* native,void* out) noexcept{
     auto& slot=*static_cast<TabStack*>(out);
     uint32_t header[4]{};
-    if(!native||!framevr::ReadMemory(header,native,sizeof header)||
+    if(!SlotCountKnown()||!native||!framevr::ReadMemory(header,native,sizeof header)||
        header[0]!=4||header[1]!=slot.cls||header[2]!=slot.id||header[3]!=0)return;
-    const auto unit=reinterpret_cast<uintptr_t>(native);
-    __try {
-        int32_t count=0;
-        if(unitstats::Service()&&unitstats::read(unitstats::context,native,70,0,unitstats::Effective,&count)==0){
-            slot.quantity=count;
-            return;
-        }
-        // Some loaders restrict stat service calls to server units. Only
-        // fall back to the game's reader after validating its whole path.
-        using namespace nativeui::abi;
-        static const bool verified=d2rsig::Check(StatRva,StatSig,sizeof StatSig)&&
-            d2rsig::Check(StatBodyRva,StatBodySig,sizeof StatBodySig)&&
-            d2rsig::Check(StatLookupRva,StatLookupSig,sizeof StatLookupSig);
-        if(verified)slot.quantity=unitstats::GetStat(unit,70,0);
-    } __except(EXCEPTION_EXECUTE_HANDLER){slot.quantity=-1;}
+    uintptr_t data=0;uint8_t count=0;
+    if(!framevr::ReadMemory(&data,reinterpret_cast<const uint8_t*>(native)+SlotItemData,sizeof data)||data<0x10000||
+       !framevr::ReadMemory(&count,reinterpret_cast<const void*>(data+SlotCountOffset),sizeof count))return;
+    slot.quantity=count;
 }
 // A remote client has no local game thread. The item row of the global
 // client table includes shared stash units omitted from the hero's inventory.
@@ -982,6 +1019,7 @@ void TallyStones(const PluginContext* ctx,const RuneTally& tally,framevr::runegu
     std::vector<rs::Stone> stones(items.size());
     std::vector<bool> stone(items.size(),false),shares(items.size(),false),fromGame(items.size(),false);
     std::vector<const char*> origin(items.size(),nullptr);
+    std::vector<int> labelMismatch(items.size(),-1);
     std::vector<TabStack> tabHandles,answer;
     {
         std::lock_guard lock(g_tabStackMutex);
@@ -997,9 +1035,11 @@ void TallyStones(const PluginContext* ctx,const RuneTally& tally,framevr::runegu
         // stash, no tab number, one row, one unit per kind of stone in the order
         // they arrived, its x only that order): each is its own slot.
         const bool tab=s.container==Items::ItemContainer::SharedStash&&s.sharedStashPage==UINT32_MAX;
-        bool ok=LooseStorage(s.container)&&s.bodyLocation==0&&s.socketCount==0&&
+        // The stone held on the cursor (taken from a page, not yet put down) is still his.
+        const bool cursor=s.container==Items::ItemContainer::Cursor;
+        bool ok=cursor?s.socketCount==0:LooseStorage(s.container)&&s.bodyLocation==0&&s.socketCount==0&&
             s.x>=0&&s.y>=0&&(tab?(s.y==0&&s.x<256):(s.x<16&&s.y<16));
-        for(size_t j=0;ok&&j<items.size();++j){
+        for(size_t j=0;ok&&!cursor&&j<items.size();++j){
             if(j==i||!SamePage(items[j],s))continue;
             if(tab?(items[j].x==s.x&&items[j].y==s.y):catalog::CoversCell(items[j],s.x,s.y)){ok=false;shares[i]=true;}
         }
@@ -1015,23 +1055,24 @@ void TallyStones(const PluginContext* ctx,const RuneTally& tally,framevr::runegu
         if(!st.advancedTab||!st.loose)continue;
         auto& slot=tabHandles[slotIndex++];
         const int rune=framevr::lootbeams::RuneNumber(items[i].code);
-        // A zero read of the ordinary quantity stat cannot distinguish an
-        // empty slot from a non-stackable rune. Ask the owner in both cases.
-        if(slot.quantity<=0)for(const auto& cached:answer){
+        // The slot's count byte (SlotCountOffset), read just now from the
+        // client's own unit; 0 is a real, emptied slot. Only when the client
+        // unit was not found does the game thread's last answer stand in.
+        int quantity=slot.quantity;
+        if(quantity>=0)origin[i]="slot/";
+        else for(const auto& cached:answer){
             if(cached.id!=slot.id||cached.cls!=slot.cls||cached.handle!=slot.handle)continue;
-            if(cached.quantity>0){slot.quantity=cached.quantity;fromGame[i]=true;}
+            if(cached.quantity>=0){quantity=cached.quantity;fromGame[i]=true;origin[i]="slot(game)/";}
             break;
         }
+        if(quantity<0)needServer=true;
+        // The Runes page's own count label, when it is up: a cross-check only.
         if(rune&&tabCounts.labels[rune]>=0){
-            slot.quantity=tabCounts.labels[rune];
-            origin[i]="label/";
+            if(quantity<0){quantity=tabCounts.labels[rune];origin[i]="label/";}
+            else if(quantity!=tabCounts.labels[rune])labelMismatch[i]=tabCounts.labels[rune];
         }
-        if(!origin[i]&&slot.quantity<=0){
-            needServer=true;
-            if(rune)slot.quantity=-1; // stat 70 alone is not evidence of an empty rune slot
-        }
-        if(slot.quantity<0)stock.known=false;
-        else {st.unitRead=true;st.quantityStat=slot.quantity;}
+        if(quantity<0)stock.known=false;
+        else {st.unitRead=true;st.quantityStat=quantity;}
         // Always request a fresh answer, never recycle the previous quantity.
         slot.quantity=-1;
     }
@@ -1058,22 +1099,50 @@ void TallyStones(const PluginContext* ctx,const RuneTally& tally,framevr::runegu
     if(signature==lastSignature)return;
     lastSignature=signature;
     char line[400];
-    std::snprintf(line,sizeof line,"Frame runewords: %d stones seen, %d places counted; %zu tab slots, counts %s",
-        seen,counted,slotIndex,stock.known?"complete":"pending");
+    std::snprintf(line,sizeof line,"Frame runewords: %d stones seen, %d places counted; %zu Runes/Gems page slots (slot counts: %s), counts %s",
+        seen,counted,slotIndex,g_slotCountHow,stock.known?"complete":"pending");
     Log(line);
+    static constexpr const char* names[]={"","El","Eld","Tir","Nef","Eth","Ith","Tal","Ral","Ort","Thul","Amn",
+        "Sol","Shael","Dol","Hel","Io","Lum","Ko","Fal","Lem","Pul","Um","Mal","Ist","Gul","Vex","Ohm","Lo","Sur","Ber","Jah","Cham","Zod"};
+    // Where each stone lies, in the words he sees in the game.
+    const auto place=[&](const Items::ItemInfo& s,bool tab){
+        using C=Items::ItemContainer;
+        if(tab)return std::string("rune/gem page");
+        switch(s.container){
+            case C::Inventory:return std::string("inventory");
+            case C::Cube:return std::string("cube");
+            case C::PersonalStash:return std::string("personal stash");
+            case C::SharedStash:return "shared stash tab "+std::to_string(int(s.sharedStashPage)+1);
+            case C::Cursor:return std::string("cursor");
+            default:return "container "+std::to_string(unsigned(s.container));
+        }
+    };
     for(size_t i=0;i<items.size();++i){
         if(!stone[i])continue;
         const auto& s=items[i];
         const int rune=framevr::lootbeams::RuneNumber(s.code);
         char code[5]{};std::memcpy(code,&s.code,4);
-        std::snprintf(line,sizeof line,"Frame runewords:   %s %s %d container=%u page=%d shared=%d body=%d x=%d y=%d qty=%d stat70=%s%d id=%u%s tip=%s",
-            code,stones[i].loose?"loose":"left out",taken[i],unsigned(s.container),int(s.inventoryPage),int(s.sharedStashPage),
-            int(s.bodyLocation),int(s.x),int(s.y),int(s.quantity),origin[i]?origin[i]:fromGame[i]?"game/":stones[i].unitRead?"client/":"none/",stones[i].quantityStat,
-            unsigned(s.runtimeId),shares[i]?" (shares a cell)":"",rune?GuideTooltip(ctx,s.handle).c_str():"");
+        char label[32]="";
+        if(labelMismatch[i]>=0)std::snprintf(label,sizeof label," (page label says %d)",labelMismatch[i]);
+        std::snprintf(line,sizeof line,"Frame runewords:   %-5s %-4s in %s x=%d y=%d: counts %d%s [%s sdk qty=%d, read %s%d] id=%u%s",
+            rune?names[rune]:"gem",code,place(s,stones[i].advancedTab).c_str(),int(s.x),int(s.y),taken[i],
+            stones[i].loose?"":" (left out: socketed or not on a page)",stones[i].advancedTab?"slot":"item",int(s.quantity),
+            origin[i]?origin[i]:"",stones[i].advancedTab?stones[i].quantityStat:int(s.quantity),unsigned(s.runtimeId),label);
         Log(line);
     }
-    static constexpr const char* names[]={"","El","Eld","Tir","Nef","Eth","Ith","Tal","Ral","Ort","Thul","Amn",
-        "Sol","Shael","Dol","Hel","Io","Lum","Ko","Fal","Lem","Pul","Um","Mal","Ist","Gul","Vex","Ohm","Lo","Sur","Ber","Jah","Cham","Zod"};
+    // Per place, then the totals: one line each to hold against the stash by eye.
+    std::map<std::string,std::array<int,34>> byPlace;
+    for(size_t i=0;i<items.size();++i){
+        const int rune=stone[i]?framevr::lootbeams::RuneNumber(items[i].code):0;
+        if(!rune||!taken[i])continue;
+        auto& row=byPlace.try_emplace(place(items[i],stones[i].advancedTab)).first->second;
+        row[rune]+=taken[i];
+    }
+    for(const auto& [where,row]:byPlace){
+        std::string text="Frame runewords: runes in "+where+":";
+        for(int n=1;n<=33;++n)if(row[n]){text+=' ';text+=names[n];text+=' '+std::to_string(row[n]);}
+        Log(text.c_str());
+    }
     std::string totals="Frame runewords: runes owned:";
     for(int n=1;n<=33;++n)if(stock.counts[n]){totals+=' ';totals+=names[n];totals+=' '+std::to_string(stock.counts[n]);}
     Log(totals.c_str());
@@ -1442,6 +1511,12 @@ void ReadRuneGuide(const PluginContext* ctx,PlayerHandle player,uint64_t now) {
             filter.containerMask=Items::ContainerBit(container);
             if(g_inventory->forEachInventoryItem(ctx,player,&filter,&CountRunes,&tally)!=Inventory::Result::Success)
                 stock.known=false;
+        }
+        // A stone on the cursor, mid-move between pages, still counts.
+        ItemHandle held=InvalidItemHandle;
+        if(g_inventory->getCursorItem&&g_inventory->getCursorItem(ctx,player,&held)==Inventory::Result::Success&&held!=InvalidItemHandle){
+            Items::ItemInfo info{};info.structSize=sizeof info;
+            if(g_items->getItemInfo(ctx,held,&info)==Items::Result::Success){info.container=C::Cursor;tally.items.push_back(info);}
         }
         TallyStones(ctx,tally,stock);
         if(!stock.known&&next>now)next=now+200;
