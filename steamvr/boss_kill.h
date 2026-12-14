@@ -111,6 +111,26 @@ inline Wave ShockAt(float seconds) {
     return w;
 }
 
+enum class Tier {Champion,Unique,SuperUnique,Boss};
+struct Profile {float duration,radius,width,light,bend;};
+inline Profile Style(Tier tier) {
+    switch(tier) {
+    case Tier::Champion:    return {.20f,.24f,.32f,.11f,0.f};
+    case Tier::Unique:      return {.28f,.38f,.46f,.32f,.12f};
+    case Tier::SuperUnique: return {.38f,.60f,.68f,.60f,.35f};
+    default:                return {EndS,1,1,1,1};
+    }
+}
+inline Wave EliteShockAt(float seconds,Tier tier) {
+    const auto style=Style(tier);
+    auto wave=ShockAt(seconds*(ShockS/style.duration));
+    wave.radiusM*=style.radius;
+    wave.widthM*=style.width;
+    wave.light*=style.light;
+    wave.bend*=style.bend;
+    return wave;
+}
+
 // One moment per boss: its death is seen once (mode Death), but a hosted
 // game's client copy or a replayed mode must never start a second.
 class Moments {

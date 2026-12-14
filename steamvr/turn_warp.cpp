@@ -307,6 +307,13 @@ float4 Look(Pixel p):SV_Target {
     float3 o=lerp(c.rgb,luma*float3(.94,.98,1.06),saturate(amount.x*(1-lit)));
     o*=1-amount.y*amount.z*amount.w*(1-lit);   // the world round the pool darkens
     o*=1+amount.y*pool.w*lit;                   // and the pool is a little brighter
+    // span.zw: echo radius in pool units and intensity. Zero outside boss kills.
+    if(span.w>0) {
+        const float delta=length(fromPool)/max(pool.z,1e-4)-span.z;
+        const float halo=exp2(-10*delta*delta);
+        const float crest=exp2(-180*delta*delta);
+        o+=span.w*(float3(.65,.18,.025)*halo+float3(1,.78,.36)*crest);
+    }
     return float4(saturate(o),c.a);
 }
 )";
@@ -332,7 +339,12 @@ float4 Shock(Pixel p):SV_Target {
     const float2 from=p.uv-outward*(span.w*band*x)/max(span.xy,1e-5);
     const float4 c=picture.Sample(edge,from);
     const float4 own=picture.Load(int3(p.position.xy,0));
-    return float4(saturate(c.rgb+tint.rgb*(span.z*band)),own.a);
+    // Narrow hot edge with a trailing ember ring inside the moving lens.
+    const float wake=x+1.65;
+    const float ember=exp2(-4*wake*wake)*saturate(r/max(ring.w,1e-5));
+    const float3 glow=tint.rgb*band+float3(.35,.29,.2)*exp2(-18*x*x)
+                     +float3(.65,.16,.025)*ember;
+    return float4(saturate(c.rgb+span.z*glow),own.a);
 }
 )";
 constexpr char EffectsShader[]=R"(
