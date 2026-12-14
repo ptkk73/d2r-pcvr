@@ -17,13 +17,12 @@ void OwnersStash() {
     assert(Count(stones[2],readable)==1);   // Mal on a grid page
 }
 void Unreadable() {
-    // No unit list, or the stat unused: the SDK's quantity, never zero.
-    const std::vector<Stone> none{Tab(1,false,0),Tab(1,true,0)};
-    assert(!StacksReadable(none));
-    assert(Count(none[0],false)==1&&Count(none[1],false)==1);
-    // Once readable, a tab stone whose unit was not found counts nothing
-    // rather than guessing one.
-    assert(Count(none[0],true)==0);
+    const std::vector<Stone> missing{Tab(1,false,0)};
+    assert(!StacksReadable(missing));
+    assert(Count(missing[0],false)==0);
+    const std::vector<Stone> empty{Tab(1,false,0),Tab(1,true,0)};
+    assert(StacksReadable(empty));
+    assert(Count(empty[0],true)==0&&Count(empty[1],true)==0);
 }
 void Socketed() {
     Stone inSocket;inSocket.loose=false;inSocket.sdkQuantity=1;

@@ -1477,9 +1477,8 @@ const std::shared_ptr<const runeguide::Recipes>& RuneRecipes(){
     return recipes;
 }
 uint64_t runeUntil=0;
-bool runeLaserOnGuide=false;   // the laser lay on the guide (or its tag) last frame
-bool runeRight=false;          // the open guide on the right half: the hovered item is on the left
-bool runeOpen=false;   // the guide was asked for with a trigger pull on its tag: it stays until put away
+uint64_t runePointedSince=0,runeDismissedTarget=0;
+bool runeOpen=false;   // the guide was asked for with a trigger pull on its tag: Close or a five-second dwell dismisses it
 // The floating map's grab hint (grab_hint.h): its glows painted into the static image this session; its sign too.
 bool grabHintReady=false,grabHintSigns=false;
 // An item let go outside the tabbed menu drops (menu_drop.h): the pad's X, the controller
@@ -3280,6 +3279,15 @@ void ChatStep(){
   if(UploadShared(panelatlas::Chat,wristchat::Paint(chatModel.pinned&&!chatModel.tab,chatKeyboard,wristchatnative::Supported(),chatNativeCaptured,draft),&chatAtlasPending))chatPaintKey=key;
  }
 }
+// The expanded card hinges inward beside the UI. Draw and hit-test the
+// same plane, including the part outside the native menu's pointer bounds.
+XrPosef RuneCardPose(XrPosef surfacePose,bool expanded) {
+    const auto q=Q(surfacePose.orientation);
+    const auto turn=math::Yaw(expanded?-.45f:0.f);
+    auto offset=math::Vec{runeSpot.x,runeSpot.y,.012f};
+    if(expanded)offset=offset+math::Rotate(turn,{.5f*runeSpot.width,0,0});
+    return XrPose({V(surfacePose.position)+math::Rotate(q,offset),math::Multiply(q,turn)});
+}
 void MenuPointer(const menus::Pad& controls) {
     nativeMenuPad={};
     pointerVisible=pointerHit=keyboardPointer=false;
@@ -3373,36 +3381,54 @@ void MenuPointer(const menus::Pad& controls) {
         }
     }
     // The rune guide opens only on request (owner 2026-12-13). A hovered rune, base or
-    // runeword shows a small tag below it; a trigger pull on the tag opens the guide, and
+    // runeword shows a tag beside the menu; a trigger pull on the tag opens the guide, and
     // the item's own trigger stays the game's pick-up. No controller button: the left
     // stick click it used opens the game's Horadric Cube in the inventory too (owner
-    // 2026-12-14). The guide stays while the laser goes elsewhere; its Close (top right)
+    // 2026-12-14). Pointing at the guide for five seconds or using Close (top right)
     // puts it away. A trigger pull on its title opens the full runeword browser (its
     // Close comes back here).
     const auto runeNow=GetTickCount64();
     const bool runeTagUp=runeguide::enabled.load()&&!runeOpen&&!runeBrowser.open&&runeNow<runeUntil&&runeReady&&!runeSource.ground&&
         runeSource.Preview()&&runeSource.session==gamestate::LocalPlayer()&&spatialReady&&!gamestate::CursorItemHeld();
     const bool runeShown=runeBrowser.open||(runeOpen&&runeReady)||runeTagUp;
-    const bool insideRune=!gamestate::PauseOpen()&&spatialReady&&pointerHit&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
+    math::PanelHit cardHit{};
+    const auto cardPose=RuneCardPose(surfacePose,runeOpen||runeBrowser.open);
+    const bool insideRune=!gamestate::PauseOpen()&&spatialReady&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
         !journalMode&&!chatShown&&!collection::TabWanted()&&!gamestate::CursorItemHeld()&&
         runeShown&&runeSource.session==gamestate::LocalPlayer()&&
-        respecbutton::Hit(runeSpot,surface.width,surface.height,hit.u,hit.v);
-    const float runeY=insideRune?1024.f*(.5f+((hit.v-.5f)*surface.height+runeSpot.y)/runeSpot.height):-1.f;
+        math::IntersectPanel(V(aim.pose.position),math::Rotate(Q(aim.pose.orientation),{0,0,-1}),
+                             V(cardPose.position),Q(cardPose.orientation),runeSpot.width,runeSpot.height,cardHit);
+    if(insideRune){
+        const auto ray=V(aim.pose.position);
+        beamLength=cardHit.distance;
+        const auto mid=ray+(cardHit.point-ray)*.5f;
+        beamPose.position={mid.x,mid.y,mid.z};
+        dotPose=cardPose;
+        const auto point=cardHit.point+math::Rotate(Q(cardPose.orientation),{0,0,.006f});
+        dotPose.position={point.x,point.y,point.z};
+    }
+    const float runeY=insideRune?1024.f*cardHit.v:-1.f;
+    const float runeX=insideRune?1280.f*cardHit.u:-1.f;
     const bool runeTap=runePress.Step(insideRune,pressed,runeNow);
     const bool runeOwns=insideRune||runePress.Held();
-    runeLaserOnGuide=insideRune;
-    if(runeTagUp&&runeTap){
+    if(insideRune&&runeTagUp)runeUntil=runeNow+1200;
+    if(!insideRune||pressed)runePointedSince=0;
+    else if(!runePointedSince)runePointedSince=runeNow;
+    if(runePointedSince&&runeNow-runePointedSince>=5000){
+        runeDismissedTarget=runeSource.target;
+        runeBrowser.open=false;runeOpen=false;runeUntil=0;runePointedSince=0;
+    }else if(runeTagUp&&runeTap){
         runeOpen=true;runeUntil=0;Say("Frame runewords: guide opened (trigger on the tag)");
     }else if(runeBrowser.open){
         runeBrowser.level=interactionInput.snapshot.experience.level;
-        const float x=1280.f*(.5f+((hit.u-.5f)*surface.width-runeSpot.x)/runeSpot.width);
+        const float x=runeX;
         runeguide::Browse(*runeBook,runeBrowser,runeSource,nullptr,x,runeY,runeTap);
-    }else if(runeOpen&&runeTap&&runeguide::OnClose(1280.f*(.5f+((hit.u-.5f)*surface.width-runeSpot.x)/runeSpot.width),runeY)){
+    }else if(runeOpen&&runeTap&&runeguide::OnClose(runeX,runeY)){
         runeOpen=false;runeUntil=0;Say("Frame runewords: guide put away (its Close)");
     }else if(runeOpen&&runeTap){
         // The title opens the browser's list; a runeword named on the page opens its own
         // page there (bonuses with their ranges, sockets, cube plan). Close comes back here.
-        const float x=1280.f*(.5f+((hit.u-.5f)*surface.width-runeSpot.x)/runeSpot.width);
+        const float x=runeX;
         std::string word;
         if(runeY>=92.f)for(const auto& link:runeguide::Links(*RuneRecipes(),runeSource))
             if(x>=link.box.x&&x<link.box.x+link.box.w&&runeY>=link.box.y&&runeY<link.box.y+link.box.h){word=link.name;break;}
@@ -3418,7 +3444,7 @@ void MenuPointer(const menus::Pad& controls) {
             }
         }
     }
-    const bool surfaceHit=pointerHit;
+    const bool surfaceHit=pointerHit||insideRune;
     if(runeOwns)pointerHit=false; // keep underlying stash controls from receiving guide clicks
     // The Advanced Stats button below the tabbed menu's hint row (stats_button.h): the laser
     // on it moves no game cursor; a trigger pull begun on it sends the game one View (the
@@ -11001,7 +11027,8 @@ void EndPair() {
     const bool menuGuide=spatialMode&&SurfacePlaced()&&!journalMode&&!gamestate::CursorItemHeld();
     const bool guideAllowed=runeguide::enabled.load()&&layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
     if(!guideAllowed||!menuGuide||runeSource.session!=runeSession){
-        runeBrowser.open=false;runeOpen=false;runeUntil=0;
+        runeDismissedTarget=0;
+        runeBrowser.open=false;runeOpen=false;runeUntil=0;runePointedSince=0;
     }
     const bool browsing=runeBrowser.open;
     runeguide::browsing.store(browsing||runeOpen);   // keeps the rune counts fresh while it is open
@@ -11013,37 +11040,33 @@ void EndPair() {
         runeSource.known=stock.known;runeSource.pinned=stock.pinned;
         runeSource.hint=false;runeSource.interactive=true;
         guide=runeSource;
-        // One place, always: the upper left of the menu's window, ending just above the
-        // stash's own Previous / Next tab plaques (stash_buttons.h, same band
-        // measure), so it never lies over them (owner 2026-12-13).
         const auto size=UiSurfaceSize();
-        const float band=std::min(size.height,size.width*9.f/16.f),bandWidth=band*16.f/9.f;
-        const float top=.03f*band,bottom=(stashbuttons::CenterY-.5f*stashbuttons::ButtonHeight-.015f)*band;
-        const float height=bottom-top,width=std::min(height*1.25f,.46f*bandWidth);
-        // Never over the game's description of an item (owner 2026-12-14): while the
-        // laser lies on an item (not on the guide), the guide keeps to the other half.
-        const auto hovered=runeguide::itemHoveredAt.load();
-        if(!runeLaserOnGuide&&hovered&&runeTime>=hovered&&runeTime-hovered<300)runeRight=uiCursorU<.5f;
-        runeSpot={(runeRight?.25f:-.25f)*bandWidth,size.height*.5f-.5f*(top+bottom),width,width*.8f};
+        const float band=std::min(size.height,size.width*9.f/16.f);
+        const float width=1.18f*band;
+        // x is the hinge, outside even the widest native comparison popup.
+        runeSpot={.52f*size.width,.5f*(size.height-band),width,width*.8f};
         hoverTarget=0;
     }else if(guideAllowed&&(groundGuide||menuGuide)){
         const auto current=runeguide::Current(runeSession,runeTime,groundGuide);
-        if(menuGuide&&current.Preview()){
+        if(current.target!=runeDismissedTarget)runeDismissedTarget=0;
+        if(menuGuide&&current.Preview()&&!runeDismissedTarget){
             // The tag waits for a short rest on the item, so a laser sweeping the grid
             // never trips over tags left below the items it crossed.
             if(current.target!=hoverTarget){hoverTarget=current.target;hoverSince=runeTime;}
-            if(runeTime-hoverSince>=450){
+            if(runeTime-hoverSince>=5450&&!runePointedSince){
+                runeDismissedTarget=current.target;
+                runeUntil=0;
+            }else if(runeTime-hoverSince>=450){
                 if(current.target!=runeSource.target||!runeUntil){
-                    // Below the item, clear of the game's own tooltip above it.
+                    // Stay outside native item descriptions, level with the selected row.
                     const auto size=UiSurfaceSize();
-                    const float w=.07f*size.width,h=w*.8f;
-                    const float x=std::clamp((uiCursorU-.5f)*size.width,-.5f*size.width+.5f*w,.5f*size.width-.5f*w);
-                    const float y=std::clamp((.5f-uiCursorV)*size.height-.5f*h-.02f*size.width,
+                    const float w=.17f*size.width,h=w*.8f;
+                    const float y=std::clamp((.5f-uiCursorV)*size.height,
                                              -.5f*size.height+.5f*h,.5f*size.height-.5f*h);
-                    runeSpot={x,y,w,h};
+                    runeSpot={.52f*size.width+.5f*w,y,w,h};
                 }
                 guide=current;guide.hint=true;guide.interactive=true;
-                runeSource=guide;runeUntil=runeTime+1200;
+                runeSource=guide;runeUntil=runeTime+1800;
             }else if(current.target==runeSource.target&&runeTime<runeUntil)guide=runeSource;
             else runeUntil=0;
         }else{
@@ -11137,10 +11160,7 @@ void EndPair() {
                        .2f,.16f,Rect(panelatlas::Collection),sharedChain);
             collectionPanel.space=headSpace;
         } else {
-            const auto pose=UiSurfacePose();
-            const auto q=Q(pose.orientation);
-            const auto offset=math::Rotate(q,{runeSpot.x,runeSpot.y,.012f});
-            motionQuad(collectionPanel,XrPose({V(pose.position)+offset,q}),runeSpot.width,runeSpot.height,
+            motionQuad(collectionPanel,RuneCardPose(UiSurfacePose(),browsing||runeOpen),runeSpot.width,runeSpot.height,
                        Rect(panelatlas::Collection),sharedChain);
         }
     }
