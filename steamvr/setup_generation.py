@@ -6,8 +6,8 @@ folder is behind; dev_sync.py (Sync-Dev.cmd) checks a developer's game folder an
 Bump it, in both files, whenever Setup installs or changes anything the DLL alone does not carry.
 """
 
-CURRENT = 7
-NEEDS = "Updated voice recognition helper, the runeword guide in your game's language, and held shield geometry for blood on shields"
+CURRENT = 8
+NEEDS = "Updated voice recognition helper, the runeword guide in your game's language, and complete shield geometry including multi-bone shields"
 KEY = 'setup_generation'
 
 
