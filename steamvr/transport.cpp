@@ -137,6 +137,7 @@
 #include "stash_buttons.h"
 #include "collection_tab_button.h"
 #include "collection_draw.h"
+#include "rune_guide_draw.h"
 #include "collection_ui_image.h"
 #include "collection_art.h"
 #include "collection_pointer.h"
@@ -759,6 +760,26 @@ const collection::draw::IconPixels* CollectionIcon(const std::string& key) {
     view.height = int(held->height);
     return &view;
 }
+// The two panels are mutually exclusive. Reuse the atlas pixels, but
+// never share jobs, worker generations, cached state or completion flags.
+struct RuneJob {
+    std::shared_ptr<const runeguide::Recipes> recipes;
+    runeguide::Snapshot runes;
+    std::shared_ptr<const runeguide::Book> runeBook{};
+    runeguide::Browser browser{};
+};
+using RunePixels=std::vector<uint8_t>;
+LatestWorker<RuneJob,RunePixels> runePainter([](const RuneJob& job){
+    thread_local auto painter=std::make_unique<runeguide::paint::Painter>();   // the guide's own painter (rune_guide_paint.h)
+    if(!painter->Ready()||!painter->Begin())return RunePixels{};
+    if(job.runeBook){
+        auto browser=job.browser;
+        runeguide::Browse(*job.runeBook,browser,job.runes,painter.get());
+    }else if(job.recipes)runeguide::Paint(*painter,*job.recipes,job.runes);
+    return painter->End();
+});
+uint64_t runeRequest=0;
+bool runePending=false,runeReady=false;
 LatestWorker<CollectionPaintJob,CollectionPainted> collectionPainter([](const CollectionPaintJob& job) {
     const double start=hookmetrics::Nanos();
     thread_local std::unique_ptr<settings::draw::Painter> painter;
@@ -1482,7 +1503,32 @@ bool menuAlertReady=false;
 bool statsPagesReady=false,statsPagesShown=false,statsPageCapture=false;
 int statsPageHover=-1;
 bool statsIconReady=false,statsShown=false,statsLit=false;
-statsbutton::Press statsPress;
+statsbutton::Press statsPress,runePress;
+runeguide::Browser runeBrowser;
+std::shared_ptr<const runeguide::Book> runeBook;
+runeguide::Snapshot runeSource;
+respecbutton::Spot runeSpot;
+// The recipe list the guide's pages draw from (the painter and the laser's links share it).
+// Both are made in the game's language, and made again when it changes (rune_guide_lang.h).
+int runeBookLanguage=-1;
+const std::shared_ptr<const runeguide::Recipes>& RuneRecipes(){
+    static std::shared_ptr<const runeguide::Recipes> recipes;
+    static int language=-1;
+    if(!recipes||recipes->empty()||language!=runeguide::lang::Current()){
+        language=runeguide::lang::Current();
+        recipes=std::make_shared<const runeguide::Recipes>(runeguide::Catalog(collection::TabLibrary()));
+    }
+    return recipes;
+}
+bool runeOpen=false;
+struct GuideButtons {
+    uint64_t since=0,compareUntil=0,session=0;
+    bool yDown=false,consumed=false,backHeld=false;
+} guideButtons;
+void CloseRuneGuide(){
+    runeBrowser.open=false;runeOpen=false;runePress.Reset();
+    runeguide::browsing.store(false);
+}
 // The floating map's grab hint (grab_hint.h): its glows painted into the static image this session; its sign too.
 bool grabHintReady=false,grabHintSigns=false;
 // An item let go outside the tabbed menu drops (menu_drop.h): the pad's X, the controller
@@ -1856,6 +1902,7 @@ void ClearInput() {
     gamestate::MenuMap(false);
     menuControls.Suspend();menuNavigation.Reset();nativeMenuPad={};laserClick={};npcConfirm.Reset();statsDrag.Reset();panelinput::UseController();
     stashInput.Reset();stashShown=false;stashPad=0;
+    guideButtons={};CloseRuneGuide();
     statsPress.Reset();statsShown=statsLit=false;statsPagesShown=statsPageCapture=false;menuDrop.Reset();
     mercStancePress.Reset();mercStanceShown=mercStanceLit=mercMenuOpen=false;mercMenuHover=-1;
     handControls.Suspend();
@@ -2643,7 +2690,8 @@ XrRect2Di slotHideRect{};   // the hide's rect in the static atlas, for its plac
 // a millimetre behind the head on each place nothing uses. layers and count are replaced; quads holds
 // the frame's changed quads and stand-ins. False when the copies failed: layers are left as they were.
 bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uint32_t& count,uint32_t capacity,
-                  std::array<XrCompositionLayerQuad,layerslots::PlaceCount>& quads,uint32_t& standIns,uint32_t optionalTail=0) {
+                  std::array<XrCompositionLayerQuad,layerslots::PlaceCount>& quads,uint32_t& standIns,
+                  const XrCompositionLayerQuad* guideQuad,uint32_t optionalTail=0) {
     using namespace layerslots;
     const int places=int(std::min<uint32_t>(capacity,uint32_t(PlaceCount)));
     std::array<Kind,32> kinds{};std::array<int,32> placeOf{};
@@ -2672,11 +2720,13 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
     // The last optionalTail pictures (the hit indicator's glows) are the least: last in, so they take only a place
     // nothing before them wanted, and one with no place left is simply not shown, not counted as left out.
     for(uint32_t i=count-std::min(optionalTail,count);i<count;++i)if(placeOf[i]<0)--left;
+    bool guideInD=false;
     std::array<const XrCompositionLayerBaseHeader*,32> placed{};
     std::array<SlotCopy,PlaceCount> copies{};size_t copyCount=0;
     bool mercMenuInD=false;
     for(uint32_t i=0;i<count;++i) {
         const int p=placeOf[i];if(p<0)continue;
+        if(p==1&&guideQuad&&layers[i]==reinterpret_cast<const XrCompositionLayerBaseHeader*>(guideQuad))guideInD=true;
         if(Copied(PlaceKind(p))) {
             auto q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
             const auto r=q.subImage.imageRect;const Cell cell=CellOf(p);const Fit fit=Centre(cell,r.extent.width,r.extent.height);
@@ -2736,8 +2786,9 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
     }
     // OpenXR draws in submission order. The tactics card occupies D, normally
     // behind the leather and inventory. Keep it above both but below its markers.
+    // The runeword guide's hover card likewise composites above the native menu.
     static_assert(PlaceKind(1)==Kind::D&&PlaceKind(2)==Kind::Hide&&PlaceKind(3)==Kind::Ui);
-    if(mercMenuInD&&places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
+    if((mercMenuInD||guideInD)&&places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
     layers=placed;count=uint32_t(places);
     return true;
 }
@@ -2923,6 +2974,7 @@ bool SetupStatic(DXGI_FORMAT eyeFormat) {
     if(!noticePainter.Start())Say("Frame notices: background painter unavailable; quest and level-up cards stay hidden");
     if(!strainPainter.Start())Say("Frame guard strain: background painter unavailable; the light stays hidden");
     if(!settingsPainter.Start())Say("Frame VR settings: background painter unavailable; VR Settings and calibration cannot be shown");
+    if(!runePainter.Start())Say("Frame runewords: painter unavailable");
     if(!collectionPainter.Start())Say("Frame collection: background painter unavailable; the panel cannot be shown");
     using namespace panelatlas;
     std::vector<uint8_t> pixels(size_t(StaticWidth)*StaticHeight*4);
@@ -3323,6 +3375,14 @@ XrPosef UiSurfacePose() {
         pose.position={p.x,p.y,p.z};
     }
     if(NpcMenuPulled()){const auto p=npcmenu::Nearer(npcMenuEyes,V(pose.position),npcMenuPull);pose.position={p.x,p.y,p.z};}
+    // Move the native quad and its pointer plane together. The guide hinges
+    // on that same surface, so opening it brings both panels into view.
+    if(runeOpen&&runeReady) {
+        const auto size=UiSurfaceSize();
+        const float band=std::min(size.height,size.width*9.f/16.f);
+        const auto p=V(pose.position)+math::Rotate(Q(pose.orientation),{-.78f*band,0,0});
+        pose.position={p.x,p.y,p.z};
+    }
     return pose;
 }
 // The VR keyboard's layout and board this frame, as MenuPointer aims at it and the layer draws it,
@@ -3509,6 +3569,63 @@ void ChatStep(){
   if(UploadShared(panelatlas::Chat,wristchat::Paint(chatModel.pinned&&!chatModel.tab,chatKeyboard,wristchatnative::Supported(),chatNativeCaptured,draft),&chatAtlasPending))chatPaintKey=key;
  }
 }
+// The expanded card hinges inward beside the UI. Draw and hit-test the
+// same plane, including the part outside the native menu's pointer bounds.
+XrPosef RuneCardPose(XrPosef surfacePose) {
+    const auto q=Q(surfacePose.orientation);
+    const auto turn=math::Yaw(-.32f);
+    auto offset=math::Vec{runeSpot.x,runeSpot.y,.012f};
+    offset=offset+math::Rotate(turn,{.5f*runeSpot.width,0,0});
+    return XrPose({V(surfacePose.position)+math::Rotate(q,offset),math::Multiply(q,turn)});
+}
+// Resolve Y before native navigation can move focus away from the laser.
+// A short press is replayed as one native comparison press on release.
+void RuneGuideButtons(menus::Pad& pad,bool active){
+    auto& key=guideButtons;
+    const auto session=gamestate::LocalPlayer();
+    const bool y=(pad.buttons&menus::Y)!=0,back=(pad.buttons&menus::B)!=0;
+    const auto now=GetTickCount64();
+    if(key.session!=session){key={};key.session=session;}
+    if(!back)key.backHeld=false;
+    if(active&&back&&runeOpen){
+        CloseRuneGuide();
+        key.backHeld=true;key.consumed=true;key.compareUntil=0;
+    }
+    if(key.backHeld)pad.buttons&=uint16_t(~menus::B);
+    if(!active||!session||!runeguide::enabled.load()||gamestate::PauseOpen()||
+       journalMode||chatShown||collection::TabWanted()||gamestate::CursorItemHeld()){
+        if(y&&key.since)pad.buttons&=uint16_t(~menus::Y);
+        key.compareUntil=0;key.since=y?key.since:0;key.consumed=true;key.yDown=y;
+        return;
+    }
+    if(y&&!key.yDown){
+        // Leave Y untouched on unrelated panels. Allow a pending item read
+        // when the laser arrived less than one UI sampling interval ago.
+        if(runeOpen||runeguide::Current(session,now,false).Preview()||
+           runeguide::inventoryOpen.load()||gamestate::StashButtonsShown()||runeguide::Hover(now,false)){
+            key.since=now;key.consumed=back;key.compareUntil=0;
+        }
+    }
+    if(key.since){
+        if(!key.consumed&&now-key.since>=600){
+            if(runeOpen){CloseRuneGuide();key.consumed=true;}
+            else {
+                const auto item=runeguide::Current(session,now,false);
+                if(item.Preview()){
+                    runeSource=item;runeSource.interactive=true;
+                    runeBrowser={};runeOpen=true;key.consumed=true;
+                }
+            }
+        }
+        if(!y){
+            if(!key.consumed)key.compareUntil=now+80;
+            key.since=0;
+        }
+        pad.buttons&=uint16_t(~menus::Y);
+    }
+    if(now<key.compareUntil)pad.buttons|=menus::Y;
+    key.yDown=y;
+}
 void MenuPointer(const menus::Pad& controls) {
     nativeMenuPad={};
     pointerVisible=pointerHit=keyboardPointer=false;
@@ -3611,6 +3728,55 @@ void MenuPointer(const menus::Pad& controls) {
             dotPose.orientation={board.orientation.x,board.orientation.y,board.orientation.z,board.orientation.w};
         }
     }
+    const auto runeNow=GetTickCount64();
+    const bool runeShown=runeOpen&&runeReady;
+    math::PanelHit cardHit{};
+    const auto cardPose=RuneCardPose(surfacePose);
+    const bool insideRune=!gamestate::PauseOpen()&&spatialReady&&aimTracked&&focused&&!mouseDown&&!rightMouseDown&&
+        !journalMode&&!chatShown&&!collection::TabWanted()&&!gamestate::CursorItemHeld()&&
+        runeShown&&runeSource.session==gamestate::LocalPlayer()&&
+        math::IntersectPanel(V(aim.pose.position),math::Rotate(Q(aim.pose.orientation),{0,0,-1}),
+                             V(cardPose.position),Q(cardPose.orientation),runeSpot.width,runeSpot.height,cardHit);
+    if(insideRune){
+        const auto ray=V(aim.pose.position);
+        beamLength=cardHit.distance;
+        const auto mid=ray+(cardHit.point-ray)*.5f;
+        beamPose.position={mid.x,mid.y,mid.z};
+        dotPose=cardPose;
+        const auto point=cardHit.point+math::Rotate(Q(cardPose.orientation),{0,0,.006f});
+        dotPose.position={point.x,point.y,point.z};
+    }
+    const float runeY=insideRune?1024.f*cardHit.v:-1.f;
+    const float runeX=insideRune?1280.f*cardHit.u:-1.f;
+    const bool runeTap=runePress.Step(insideRune,pressed,runeNow);
+    const bool runeOwns=insideRune||runePress.Held();
+    if(runeBrowser.open){
+        runeBrowser.level=interactionInput.snapshot.experience.level;
+        const float x=runeX;
+        runeguide::Browse(*runeBook,runeBrowser,runeSource,nullptr,x,runeY,runeTap);
+    }else if(runeOpen&&runeTap&&runeguide::OnClose(runeX,runeY)){
+        CloseRuneGuide();
+    }else if(runeOpen&&runeTap){
+        // The title opens the browser's list; a runeword named on the page opens its own
+        // page there (bonuses with their ranges, sockets, cube plan). Close comes back here.
+        const float x=runeX;
+        std::string word;
+        if(runeY>=92.f)for(const auto& link:runeguide::Links(*RuneRecipes(),runeSource))
+            if(x>=link.box.x&&x<link.box.x+link.box.w&&runeY>=link.box.y&&runeY<link.box.y+link.box.h){word=link.name;break;}
+        if(runeY<92.f||!word.empty()){
+            if(!runeBook||runeBook->empty()||runeBookLanguage!=runeguide::lang::Current()){
+                runeBookLanguage=runeguide::lang::Current();
+                runeBook=std::make_shared<const runeguide::Book>(runeguide::BuildBook(collection::TabLibrary()));
+            }
+            runeBrowser={};runeBrowser.open=true;
+            if(!word.empty()){
+                runeBrowser.entry=runeguide::PageOf(*runeBook,word,runeSource.types);
+                char line[160];std::snprintf(line,sizeof line,"Frame runewords: opened %s from the guide (page %d)",word.c_str(),runeBrowser.entry);Say(line);
+            }
+        }
+    }
+    const bool surfaceHit=pointerHit||insideRune;
+    if(runeOwns)pointerHit=false; // keep underlying stash controls from receiving guide clicks
     // The Advanced Stats button below the tabbed menu's hint row (stats_button.h): the laser
     // on it moves no game cursor; a trigger pull begun on it sends the game one View (the
     // pad's View, which opens Advanced Stats; Start would close the menu; VR controllers have no View free).
@@ -3906,7 +4072,8 @@ void MenuPointer(const menus::Pad& controls) {
             }
         }
     }
-    const bool onButton=onStats||onRespec||onMercStance||onMercMenu||stashHover>=0||onKeyboard||onCollectionTab||onCollectionPage||onBlockedArrow||plaqueHover>=0||
+    if(runeOwns)pointerHit=surfaceHit;
+    const bool onButton=runeOwns||onStats||onRespec||onMercStance||onMercMenu||stashHover>=0||onKeyboard||onCollectionTab||onCollectionPage||onBlockedArrow||plaqueHover>=0||
                         statsPageHover>=0||statsPageCapture;   // a stamped button: no game cursor, no game trigger
     // An item on the game's cursor and a trigger pull begun off the menu's art (past or on the
     // hide, or the band's see-through margins): the pad's X, the controller menu's own Drop for
@@ -3946,7 +4113,7 @@ void MenuPointer(const menus::Pad& controls) {
     // (bearstonem's review of #608, point 1).
     // And only where the stash's tab and page are read off its picture (2244 x 2352, review point 3):
     // at any other size the pad stays as on main.
-    const bool stashControls=spatialReady&&!journalMode&&gamestate::StashButtonsShown()&&!wasNative&&stashImageSized.load();
+    const bool stashControls=!runeOwns&&spatialReady&&!journalMode&&gamestate::StashButtonsShown()&&!wasNative&&stashImageSized.load();
     // At the stash the sticks are the tabs' and nothing else's, laser or no laser (owner
     // 2026-11-22: no stick walking the inventory's or the stash's items).
     if(stashControls)navigation.lx=navigation.ly=navigation.rx=navigation.ry=0;
@@ -4286,6 +4453,20 @@ void MenuPointer(const menus::Pad& controls) {
         if(SendInput(1,&wheel,sizeof wheel)!=1)Say("Frame stats drag: scroll input refused");}
     const auto edges=panelMouse.Step(active,gamePointer,laserClick.Left()&&!scroll.consume,laserClick.Right());
     panelinput::ItemHover(active,gamePointer||parkOnTitle,panelMouse.down[0]||panelMouse.down[1]);
+    if(spatialMode&&!gamestate::PauseOpen()&&!journalMode&&active&&gamePointer&&fieldX>=0&&fieldY>=0&&!runeOwns&&!collection::TabWanted()&&
+       !panelMouse.down[0]&&!panelMouse.down[1]&&!gamestate::CursorItemHeld()&&uiWidth>0&&
+       (gamestate::StashButtonsShown()||runeguide::inventoryOpen.load())){
+        const auto& reading=stashnav::Last();
+        static int tab=-1,page=0;
+        static uint64_t tabAt=0;
+        const int fresh=reading.tab.load();
+        if(fresh>=0&&runeNow-reading.at.load()<400){
+            tab=fresh;page=reading.page.load();tabAt=runeNow;
+        }
+        // fieldX/Y already account for the leather's cropped UI band.
+        const float scale=3840.f/float(uiWidth);
+        runeguide::Point({runeNow,fieldX*scale,fieldY*scale,runeNow-tabAt<650?tab:-1,page});
+    }else if(runeOwns||mouseDown||rightMouseDown||!spatialMode)runeguide::Point({});
     if(collectionLog.load()&&gamestate::StashButtonsShown()) {   // [dev] the stuck inventory tooltip (2026-11-28)
         static ULONGLONG hoverLogAt=0;const ULONGLONG nowLog=GetTickCount64();
         if(nowLog>=hoverLogAt) {
@@ -6113,7 +6294,11 @@ void Input() {
     bool focused=gameWindow&&GetForegroundWindow()==gameWindow;
     if(!settingsOwned&&(menuPressed||inventoryPressed)&&!focused)focused=FocusGameForUi();
     if(heldKeyScan&&(!focused||GetTickCount64()>=keyReleaseAt))ReleaseUiKey();
-    if(!settingsOwned&&!nativeUi&&focused&&menuPressed)PulseUiKey(VK_ESCAPE);
+    // Escape opened Pause. Native Start would open UISwitcher over it.
+    const bool paused=gamestate::PauseOpen();
+    if(paused)controls.buttons&=uint16_t(~menus::Start);
+    if(!settingsOwned&&!settingsChord&&focused&&((!nativeUi&&menuPressed)||
+       (paused&&(menuPressed||gripMenuPressed))))PulseUiKey(VK_ESCAPE);
     {   // The campfire's and the main menu's board (campfirePointer): Right B is Back - Escape to the game, which
         // closes what is open over the menu (the options behind the cog under Play could not be closed, owner
         // 2026-11-13). Not while the name keyboard is up nor with VR Settings open; on the press, once.
@@ -6140,7 +6325,7 @@ void Input() {
         }
         boardBackWas=down;
     }
-    if(!settingsOwned&&(!nativeUi||gripMenuPressed)&&inventoryPressed&&inWorld&&inWorld()) {
+    if(!paused&&!settingsOwned&&(!nativeUi||gripMenuPressed)&&inventoryPressed&&inWorld&&inWorld()) {
         // Keyboard shortcuts can be gated after switching input layouts or
         // panels. Queue the game's own panel actions on its UI thread instead.
         // This action targets D2R directly and only requires XR focus (checked
@@ -6185,8 +6370,9 @@ void Input() {
             else Say(queued?"Frame leather: put away over the left shoulder":"Frame leather: put away over the left shoulder - the game's UI thread refused");
         }
     } else leatherStow.Reset();
+    RuneGuideButtons(controls,!settingsOwned&&!settingsChord&&focused&&spatialMode&&SurfacePlaced()&&!mouseDown&&!rightMouseDown);
     if(!settingsOwned&&!settingsChord)MenuPointer(laserPad(controls));
-    else {stashInput.Reset();stashShown=false;stashPad=0;menuDrop.Reset();statsDrag.Reset();nativeMenuPad={};menuNavigation.Reset();npcConfirm.Reset();panelinput::UseController();pointerVisible=pointerHit=false;triggerWasDown=UiFloat(trigger,0)>.2f;cancelWasDown=Bool(secondary,0);}
+    else {runePress.Reset();stashInput.Reset();stashShown=false;stashPad=0;menuDrop.Reset();statsDrag.Reset();nativeMenuPad={};menuNavigation.Reset();npcConfirm.Reset();panelinput::UseController();pointerVisible=pointerHit=false;triggerWasDown=UiFloat(trigger,0)>.2f;cancelWasDown=Bool(secondary,0);}
     // The native Back went to the game above; one it leaves unanswered closes the menu (leather::Back).
     if(leatherBack.Step(leatherMode&&!settingsOwned&&!settingsChord,(controls.buttons&menus::B)!=0,mouseDown||rightMouseDown,
                         gamestate::PanelChanges(),GetTickCount64())&&gamestate::CloseLeatherMenu())
@@ -11097,8 +11283,20 @@ void EndPair() {
     XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};ei.displayTime=frameDisplayTime;ei.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     std::array<const XrCompositionLayerBaseHeader*,32> layers{};uint32_t count=0;
     // The shared panels' pictures uploaded this frame, all in one copy (panelatlas).
+    if(!collection::TabWanted()&&runeRequest&&!runePending&&atlasUploads.size()<3){
+        RunePixels pixels;
+        if(runePainter.Take(runeRequest,pixels)){
+            runeRequest=0;
+            if(pixels.empty()||!UploadShared(panelatlas::Collection,pixels,&runePending)){
+                runeReady=false;
+                static uint64_t report=0;
+                if(GetTickCount64()>=report){Say("Frame runewords: paint or upload failed");report=GetTickCount64()+5000;}
+            }
+        }
+    }
     if(sharedDirty) {
         const bool flushed=FlushShared();
+        if(runePending){runePending=false;runeReady=flushed;}
         for(auto* p:{&interactionAtlasPending,&companionAtlasPending,&allyAtlasPending})if(*p) {
             *p=false;
             if(!flushed){if(p==&interactionAtlasPending)interactionPaintValid=false;else if(p==&companionAtlasPending)companionPaintValid=false;else allyPaintValid=false;}
@@ -11522,6 +11720,55 @@ void EndPair() {
     // clicks or its laser (bearstonem's review of #608, point 2).
     if(collection::TabWanted()&&!gamestate::StashButtonsShown()){collection::TabSetWanted(false);Say("Frame collection: no stash up - the page put away");}
     collectionOpen=collection::TabWanted();
+    if(collectionOpen!=collectionWasOpen){
+        // Discard the outgoing owner before reusing its atlas pixels.
+        collectionPaintRequest=0;collectionImageReady=false;
+    }
+    static runeguide::Snapshot requestedGuide;
+    static runeguide::Browser requestedBrowser;
+    const auto runeTime=GetTickCount64();
+    const auto runeSession=gamestate::LocalPlayer();
+    const bool menuGuide=spatialMode&&SurfacePlaced()&&!journalMode&&!gamestate::CursorItemHeld();
+    const bool guideAllowed=runeguide::enabled.load()&&layer&&!gamestate::PauseOpen()&&!collectionOpen&&!settingsModel.open&&!chatShown&&!bodyCalibration.Active();
+    if(!guideAllowed||!menuGuide||runeSource.session!=runeSession){
+        CloseRuneGuide();
+    }
+    const bool browsing=runeBrowser.open;
+    runeguide::browsing.store(browsing||runeOpen);   // keeps the rune counts fresh while it is open
+    runeguide::Snapshot guide;
+    if(browsing||runeOpen){
+        const auto stock=runeguide::Stock(runeSession);
+        runeSource.counts=stock.counts;runeSource.gems=stock.gems;
+        runeSource.known=stock.known;runeSource.pinned=stock.pinned;
+        runeSource.interactive=true;
+        guide=runeSource;
+        const auto size=UiSurfaceSize();
+        const float band=std::min(size.height,size.width*9.f/16.f);
+        const float width=1.18f*band;
+        // x is the hinge, outside even the widest native comparison popup.
+        runeSpot={.52f*size.width,.5f*(size.height-band),width,width*.8f};
+    }
+    const auto browser=browsing?runeBrowser:runeguide::Browser{};
+    if(collectionOpen!=collectionWasOpen||browser.open!=requestedBrowser.open||
+       guide.session!=requestedGuide.session||guide.target!=requestedGuide.target||guide.Preview()!=requestedGuide.Preview()){
+        runeRequest=0;
+        runeReady=false;
+        requestedGuide=guide;requestedBrowser=browser;
+    }
+    if(browsing||guide.Preview()){
+        if((!runeReady||browser!=requestedBrowser||guide!=requestedGuide)&&
+           !runeRequest&&!runePending){
+            RuneJob job{};
+            if(browsing){
+                job.runeBook=runeBook;job.browser=browser;
+            }else{
+                job.recipes=RuneRecipes();
+            }
+            job.runes=guide;
+            runeRequest=runePainter.Submit(std::move(job));
+            if(runeRequest){requestedGuide=guide;requestedBrowser=browser;}
+        }
+    }
     collectionView=collection::TabView();
     if(collectionOpen!=collectionWasOpen){
         Say(collectionOpen?"Frame collection: the panel is asked for":"Frame collection: the panel is put away");
@@ -11577,6 +11824,21 @@ void EndPair() {
     if(collectionOnScreen!=collectionWasOnScreen){
         Say(collectionOnScreen?"Frame collection: the panel is on screen (its quad is submitted)":"Frame collection: the panel is off screen");
         collectionWasOnScreen=collectionOnScreen;
+    }
+    if(guide.Preview()&&runeReady&&!runePending&&count<contentLimit) {
+        motionQuad(collectionPanel,RuneCardPose(UiSurfacePose()),runeSpot.width,runeSpot.height,
+                   Rect(panelatlas::Collection),sharedChain);
+    }
+    if(guide.Preview()){
+        static uint64_t reportAt=0;
+        if(runeTime>=reportAt){
+            reportAt=runeTime+3000;
+            char line[192];
+            std::snprintf(line,sizeof line,"Frame runewords: menu target=%llx counts=%d paint=%llu ready=%d quad=%d layers=%u/%u",
+                (unsigned long long)guide.target,int(guide.known),
+                (unsigned long long)runeRequest,int(runeReady),int(collectionPanel.subImage.swapchain!=XR_NULL_HANDLE),count,contentLimit);
+            Say(line);
+        }
     }
     if(collectionOnScreen){
         motionQuad(collectionPanel,collectionPose,collectionShownWidth,collectionShownHeight,
@@ -11829,7 +12091,8 @@ void EndPair() {
     // Steady places (layer_slots.h): every place keeps one size, so SteamVR never remakes its copy of one
     // (each remake flashes across the view on SteamVR 2.19). Without the slot image, as before below.
     std::array<XrCompositionLayerQuad,layerslots::PlaceCount> slotQuads{};uint32_t standInCount=0;
-    const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&PlaceInSlots(layers,count,capacity,slotQuads,standInCount,hitShown);
+    const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&
+        PlaceInSlots(layers,count,capacity,slotQuads,standInCount,guide.Preview()?&collectionPanel:nullptr,hitShown);
     // Else each layer at a place whose SteamVR copy has its size, stand-ins between.
     std::array<XrCompositionLayerQuad,composition::MaxPlaces> standIns{};
     if(!slotted&&!padQuads&&headSpace&&pointerChain&&count) {
@@ -12672,7 +12935,11 @@ void Shutdown(bool preserveResolution) {
     if(!preserveResolution)resolution::Restore();
     windowFocus.Cancel();
 
-    EndPair();ClearInput();allyPainter.Stop();interactionPainter.Stop();bloodPainter.Stop();arcanePainter.Stop();glyphPainter.Stop();strainPainter.Stop();noticePainter.Stop();settingsPainter.Stop();turnCompiler.Stop();bodyStepper.Stop();bodyNow={};interaction::icons::Shutdown();
+    EndPair();ClearInput();
+    runePainter.Stop();runeRequest=0;runeReady=runePending=false;
+    runeSource={};guideButtons={};CloseRuneGuide();runeBrowser={};runeBook.reset();
+    runeguide::Point({});runeguide::browsing.store(false);
+    allyPainter.Stop();interactionPainter.Stop();bloodPainter.Stop();arcanePainter.Stop();glyphPainter.Stop();strainPainter.Stop();noticePainter.Stop();settingsPainter.Stop();turnCompiler.Stop();bodyStepper.Stop();bodyNow={};interaction::icons::Shutdown();
 
     // Completion is mandatory before destroying our commands/resources, even
     // when ordinary frame submission uses queue ordering without a CPU wait.

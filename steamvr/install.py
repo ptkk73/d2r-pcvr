@@ -823,6 +823,11 @@ def main():
                 print(f'Collection catalog unavailable; the panel stays empty: {error}')
             else:
                 payload[mod_identity.PLUGIN.parent / 'collection.tsv'] = (Path(temporary) / 'collection.tsv').read_bytes()
+                # The runeword guide's text in every game language (prepare_collection.GUIDE_TEXT);
+                # without it the guide stays in English.
+                guide_text = Path(temporary) / prepare_collection.GUIDE_TEXT
+                if guide_text.exists():
+                    payload[mod_identity.PLUGIN.parent / prepare_collection.GUIDE_TEXT] = guide_text.read_bytes()
                 print('Prepared the Collection catalog ({} uniques, {} sets, {} runewords, {} materials) from your '
                       'installed game.'.format(result.get('uniques', 0), result.get('sets', 0),
                                                result.get('runewords', 0), result.get('materials', 0)))

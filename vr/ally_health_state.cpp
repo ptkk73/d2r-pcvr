@@ -1,3 +1,4 @@
+#include "client_unit_table.h"
 #include "ally_health_state.h"
 #include "native_ui.h"
 #include "native_ui_signatures.h"
@@ -15,16 +16,6 @@ namespace {
 std::mutex mutex;allyhealth::List snapshot;uint32_t snapshotLocalId=0;
 partyhealth::Report serverMerc{};
 bool Read(uintptr_t p,void* out,size_t n){return p>=0x10000&&p<=UINTPTR_MAX-n&&framevr::ReadMemory(out,reinterpret_cast<void*>(p),n);}
-uintptr_t ClientTable(){
- // FindClientUnit's own RIP-relative table address (3.3.93787 reference).
- // Resolve the displacement rather than assuming an absolute global address.
- const auto fn=d2rsig::Addr(0x9a5d0);uint8_t code[18]{};
- constexpr uint8_t prefix[]={0x4c,0x63,0xca,0x48,0x8d,0x05};
- constexpr uint8_t tail[]={0x8b,0xd1,0x44,0x8b,0xc1,0x49,0x8b,0xc9};
- if(!Read(fn,code,sizeof code)||std::memcmp(code,prefix,6)||std::memcmp(code+10,tail,8))return 0;
- int32_t displacement=0;std::memcpy(&displacement,code+6,4);
- return fn+10+intptr_t(displacement);
-}
 bool StatsReady(){using namespace nativeui::abi;
  return unitstats::Service()||d2rsig::Check(StatRva,StatSig,sizeof StatSig)&&d2rsig::Check(StatBodyRva,StatBodySig,sizeof StatBodySig)&&d2rsig::Check(StatLookupRva,StatLookupSig,sizeof StatLookupSig);
 }
@@ -68,7 +59,7 @@ void Capture(uintptr_t player,uint64_t session,uint32_t localId){
   auto& e=result.entries[result.count++];e.id=m.id;
   std::memcpy(e.name.data(),m.name.data(),m.name.size());
  }
- const auto table=ClientTable();
+ const auto table=clientunits::ClientTable(Read);
  if(table&&StatsReady()){
   const bool playersOk=allynative::Scan(table,0,Read,[&](const allynative::Unit& u){
    for(unsigned i=0;i<result.count;++i)if(result.entries[i].id==u.id){

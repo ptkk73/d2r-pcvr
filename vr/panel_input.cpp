@@ -6,6 +6,9 @@
 #include <cstring>
 #include <utility>
 #include "panel_input.h"
+#include "memory.h"
+#include "rune_guide.h"
+#include "rune_target.h"
 #include "panel_input_mode.h"
 #include "render_resolution.h"
 #include "sigscan.h"
@@ -201,6 +204,14 @@ void OnItemTooltip(uintptr_t widget,uintptr_t item) {
     const bool hover=ItemHoverActive();
     const bool under=!item||!hover||!widgetHovered||widgetHovered(widget);
     const bool ready=item&&hover&&under&&tooltipDwell.Ready(widget,item,now,tooltipTiming.load(),hoverGeneration.load());
+    // Capture the pointed item even while the native comparison is waiting for dwell.
+    if(item&&under&&(hover||!Owns())) {
+        uint32_t unit[3]{};
+        if(framevr::ReadMemory(unit,reinterpret_cast<const void*>(item),sizeof unit)&&unit[0]==4) {
+            framevr::runeguide::hoveredTarget.store(framevr::runeguide::Target(item,unit[1],unit[2]));
+            framevr::runeguide::hoveredAt.store(now);
+        }
+    }
     item=framevr::panels::ItemTooltipItem(item,hover,under,Owns(),ready);   // "nothing here" always reaches the game
     if(item){++statTipShown;itemTooltipShownAt.store(now);}
     originalItemTooltip(widget,item);
@@ -455,6 +466,7 @@ void Typed(uintptr_t extra){
 void UseController(){pointerFocus=false;pointerOnControl=false;ItemHover(false);}
 void ItemHover(bool active,bool hit,bool dragging){
     if(!active||!hit||dragging)++hoverGeneration;
+    if(dragging)framevr::runeguide::hoveredAt.store(0);
     tooltipTiming=int(vrsettings::Read().values[framevr::settings::TooltipTiming]);
     itemHover.Update(GetTickCount64(),active,hit,dragging);
 }

@@ -27,6 +27,10 @@ inline bool SheetPanel(std::string_view name) {
     // game close UISwitcher for it, as it does for the cube.
     return name=="UISwitcher"||name.starts_with("HoradricCube")||name.starts_with("AdvancedStats");
 }
+// Not PauseLayout: the tabbed menu's Save and Exit (Options) tab is UISwitcher with
+// PauseLayoutGarden opened inside it, and must stay on the hide. A pause menu
+// opened on its own has no UISwitcher, so it keeps the room panel anyway (owner
+// 2026-12-14: the Save and Exit tab dropped to the black room panel).
 inline bool RoomPanel(std::string_view name) {
     for(auto key:{"Vendor","Trade","Gamble","Bank","Stash","Waypoint","Imbue","HireMenu","ScrollSpeech","ScrollOfInifuss"})
         if(name.starts_with(key))return true;

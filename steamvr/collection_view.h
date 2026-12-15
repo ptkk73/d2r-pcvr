@@ -29,6 +29,9 @@ struct Entry {
     // A set piece's set bonuses, '|' between lines, each "<when>:<text>": "i2".."i6" its own with that
     // many pieces, "s2".."s5" the set's, "sF" the whole set's (prepare_collection.py). Empty otherwise.
     std::string bonus;
+    // A runeword's ladder terms from runes.txt: "3-14" seasons (or one, "16"), then ",no-ladder" when it can no
+    // longer be made on ladder, ",no-nonladder" when only on ladder (prepare_collection.py ladder()). Empty otherwise.
+    std::string ladder;
 };
 
 // The item-type tile an entry belongs on: by its type, a weapon by how it is held.
@@ -570,10 +573,10 @@ inline uint32_t Library::CodeOf(std::string_view text) {
 
 inline bool Library::LoadLine(std::string_view line) {
     if (line.empty() || line[0] == '#') return true;   // a comment, not a data line
-    std::string_view field[12];
+    std::string_view field[13];
     int              count = 0;
     std::size_t      at    = 0;
-    while (count < 12) {
+    while (count < 13) {
         const std::size_t tab = line.find('\t', at);
         field[count++] = line.substr(at, tab == std::string_view::npos ? std::string_view::npos : tab - at);
         if (tab == std::string_view::npos) break;
@@ -589,7 +592,8 @@ inline bool Library::LoadLine(std::string_view line) {
                         count > 8 ? std::string(field[8]) : std::string(),
                         count > 9 ? detail::ParseU32(field[9]) : 0u,
                         count > 10 ? detail::ParseU32(field[10]) : 0u,
-                        count > 11 ? std::string(field[11]) : std::string()});
+                        count > 11 ? std::string(field[11]) : std::string(),
+                        count > 12 ? std::string(field[12]) : std::string()});
     return true;
 }
 

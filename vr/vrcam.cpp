@@ -44,6 +44,8 @@
 #include "bow_signatures.h"
 #include "../steamvr/dropped_item_labels.h"
 #include "../steamvr/loot_aim.h"
+#include "../steamvr/rune_guide.h"
+#include "rune_target.h"
 #include "../steamvr/arm_pointing.h"
 #include "../steamvr/aim_reach.h"
 #include "../steamvr/grip_aim.h"
@@ -1771,6 +1773,7 @@ void LoadSettings() {
         g_set.stashDistance.store(std::clamp(IniF(L"interactions", L"stash_distance", 0.25f), -0.5f, 1.5f));
         g_set.stashWorld.store(IniB(L"interactions", L"stash_world", false));
         g_set.collectionInUi.store(IniB(L"collection", L"in_ui", true));   // the page drawn into the game's UI image (variant B)
+        framevr::runeguide::enabled.store(IniB(L"collection", L"rune_guide", true));   // the runeword guide at all
         g_set.uiShotGrips.store(IniB(L"dev", L"ui_shot_grips", false));     // both grips: a UI shot (developer's tool)
         g_set.collectionLog.store(IniB(L"dev", L"collection_log", false));  // the stash's timed diagnostic lines
         g_set.tooltipHole.store(IniB(L"collection", L"tooltip_hole", true)); // the game's tooltip shows through the page
@@ -6414,7 +6417,11 @@ void WatchPress(bool pressed, uintptr_t pick, uint32_t pickId, float cells, bool
 
 // The item Interact takes, or 0 (off, or nothing pointed at).
 uintptr_t HandItem() {
-    if (!On()) {
+    // Share the ray selection, but never override interaction or start a
+    // pickup when laser looting is disabled.
+    const bool pickup=LootPickOn();
+    if (!InVr()) {
+        framevr::runeguide::groundAt.store(0);
         g_press.Cancel();
         g_pick.store(0);
         if (!LootPickOn()) g_lootWantsHero.store(false);   // Off: the facing hook stops looking for the hero for us
@@ -6448,6 +6455,17 @@ uintptr_t HandItem() {
     g_pick.store(pick);
     g_pickAt.store(GetTickCount64());
     g_pickCells.store(cells);
+    const uintptr_t live=Handed(pick,walked);
+    uint32_t itemClass=0;
+    if(live&&Rd(live+4,itemClass)){
+        framevr::runeguide::groundTarget.store(framevr::runeguide::Target(live,itemClass,id));
+        framevr::runeguide::groundAt.store(GetTickCount64());
+    }else if(walked)framevr::runeguide::groundAt.store(0);
+    if(!pickup){
+        g_press.Cancel();
+        g_pick.store(0);
+        return 0;
+    }
     if (pick && pick != was) {
         static ULONGLONG lastLog = 0;
         if (GetTickCount64() - lastLog > 1000) {
@@ -6463,7 +6481,7 @@ uintptr_t HandItem() {
         }
     }
     WatchPress((ActionsHeld() & (D2RVR_ACT_INTERACT | D2RVR_ACT_ATTACK)) != 0, pick, id, cells, walked);
-    return Handed(pick, walked);   // the prompt and A get only a live item
+    return live;   // the prompt and A get only a live item
 }
 
 // The pick while fresh and still on the floor, for the Interact skill's target
