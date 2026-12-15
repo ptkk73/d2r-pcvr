@@ -1404,6 +1404,10 @@ void LoadSettings() {
         if(!path.empty()&&path.find(L':')==std::wstring::npos){std::wstring dir=g_iniPath;dir.resize(dir.find_last_of(L"\\/")+1);path=dir+path;}
         framevr::ConfigureGuardBreakSound(IniF(L"gameplay",L"guard_break_volume",100)/100.f,path.c_str());
     }
+    // The boss kill moment (steamvr/boss_kill.h): on the killing blow against an act boss or an uber,
+    // the game's sound down for a second and a half under two heartbeats, the world drained of color
+    // but the boss. Ini only, on by default.
+    framevr::ConfigureBossKill(IniB(L"gameplay",L"boss_kill_moment",true));
 #endif
 #ifdef D2RVR_NATIVE_OPENXR
     {   // A strength saved from VR Settings selects a preset (invalid values use Medium,

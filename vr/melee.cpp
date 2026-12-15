@@ -40,6 +40,7 @@
 #include "logging.h"
 #include "companion_ai.h"
 #include "../steamvr/transport.h"
+#include "../steamvr/boss_kill.h"
 #include "../steamvr/callback_ticket.h"
 #include "../steamvr/world_coordinates.h"
 #include "../steamvr/attack_speed.h"
@@ -1457,6 +1458,21 @@ int SetMode(uintptr_t unit,int mode) {
 #endif
                 return 0;   // refused: the hero keeps the mode it had
             }
+        }
+    }
+    // The boss kill moment (boss_kill.h): an act boss or an uber on the server going to
+    // Death (mode 0) from a living mode, once: the killing blow, whoever struck it.
+    if(mode==0) {
+        uint32_t header[4]{};uintptr_t back=0;Vec at{};
+        if(Read(unit,header)&&header[0]==1&&header[3]!=0&&header[3]!=12&&Read(unit+0xd8,back)&&back>0x10000) {
+            using framevr::strain::Rank;
+            using framevr::bosskill::Tier;
+            bool superUnique=false;
+            const auto rank=combat::MonsterRank(unit,&superUnique);
+            const bool boss=framevr::bosskill::Boss(header[1],rank==Rank::PrimeEvil);
+            // Champions and minions: no moment (bosskill::Style).
+            if((boss||rank==Rank::Unique)&&Position(unit,at))
+                framevr::BossKilled(header[2],header[1],at.x,at.z,boss?Tier::Boss:superUnique?Tier::SuperUnique:Tier::Unique);
         }
     }
     if(AttackMode(mode)&&parryReady.load(std::memory_order_relaxed)) {
