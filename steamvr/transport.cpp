@@ -169,6 +169,7 @@
 #include "menu_controls.h"
 #include "ui_blit.h"
 #include "turn_warp.h"
+#include "weapon_blood.h"
 #include "turn_capture.h"
 #include "dxgi_views.h"
 #include "scene_depth.h"
@@ -206,7 +207,7 @@ namespace gamestate {bool FrontOptionsOpen();bool CloseFrontOptions();bool Stone
 namespace gamestate {bool MenuOpen();uint32_t WeaponType();uint32_t HandsKey();uint32_t WeaponSet();uint32_t WeaponClass();uint32_t TwoHanded();uint64_t LocalPlayer();uint32_t MenuEpoch();int AttackWsm(int hand);}
 namespace gamecmd {void RequestPotion(int slot);void CancelPotion();}
 namespace gamestate {void MenuMap(bool wanted);uint32_t QuestNotices();bool NoticePanelOpen();bool NoticeText(int kind,char* out,uint32_t size);}
-namespace gamestate {bool LeftShield();uint32_t PotionHands();uint32_t ThrowingPotionCode(int hand);framevr::dualwield::Equipment MeleeEquipment();}
+namespace gamestate {bool EtherealWeapon(uint32_t);bool LeftShield();uint32_t PotionHands();uint32_t ThrowingPotionCode(int hand);framevr::dualwield::Equipment MeleeEquipment();}
 namespace combat {float GameVolume();}
 namespace projectiles {int ObservedGait(uint64_t& at,bool* tired);void StickFullRun(bool on);bool CombatWalking(uint64_t now,int* source);}
 
@@ -573,7 +574,23 @@ public:
 bool heartPlaying=false;
 // Guard break: a bone snap on its own stream, so neither the heartbeat nor the
 // riposte (PlaySound) cuts it off. Frame thread only; source under breakMutex.
-HeartStream breakStream;
+HeartStream breakStream,rubStream;
+void WeaponRubAudio(){
+    rubStream.Reap();
+    if(!weaponblood::rubSound.exchange(false,std::memory_order_relaxed)||rubStream.Remaining())return;
+    // A soft filtered cloth rasp with a different grain on each pass.
+    static uint32_t seed=0x9e3779b9u;
+    std::vector<int16_t> pcm(2880);
+    float fast=0,slow=0;
+    for(size_t i=0;i<pcm.size();++i){
+        seed=1664525u*seed+1013904223u;
+        const float noise=float(seed>>8)/8388608.f-1.f;
+        fast+=.48f*(noise-fast);slow+=.09f*(noise-slow);
+        const float t=float(i)/float(pcm.size());
+        pcm[i]=int16_t(2900.f*(fast-slow)*4.f*t*(1.f-t));
+    }
+    rubStream.Queue(24000,1,std::move(pcm));
+}
 std::mutex breakMutex;std::shared_ptr<const heartbeat::Pcm> breakSource;float breakVolume=1;
 std::wstring breakFile=L"?";   // never a real path: the first configure loads the built-in snap
 void PlayGuardBreak() {
@@ -6837,6 +6854,7 @@ void Input() {
     {
         blood::Input in;
         in.time=interactionInput.time;in.session=interactionInput.session;in.epoch=interactionInput.epoch;
+        weaponblood::enabled.store(hudSettings.values[settings::WeaponBlood]>.5f,std::memory_order_relaxed);
         in.enabled=hudSettings.values[settings::BloodVisor]>.5f;
         // The character-selection campfire also renders a world, but has no player.
         in.world=inWorld&&inWorld()&&gamestate::LocalPlayer()&&!campfirePointer.load();
@@ -7047,6 +7065,7 @@ void Input() {
         } else if(fireStream.Remaining()==0) fireStream.Stop();
     }
     {
+        WeaponRubAudio();
         heartStream.Reap();breakStream.Reap();   // breakStream: the guard-break bone snap
         if(questSmashSound.exchange(false))PlayGuardBreak();   // a quest object smashed by hand: its crack
         heartbeat::Tuning heart;std::shared_ptr<const heartbeat::Pcm> source;const char* sourceName=nullptr;
@@ -9258,6 +9277,80 @@ bool KeepDepth(ID3D12GraphicsCommandList* list,int eye) {
 }
 // The depth copy and its source eye travel together. In By turns use the
 // other eye drawn THIS frame, never this eye's stale depth after a head turn.
+std::atomic<bool> stainedWeaponVisible{false};
+bool DirtyWeapon(){
+    if(!weaponblood::enabled.load(std::memory_order_relaxed)||!motionInput.active||InShapeForm()||gamestate::MenuOpen())return false;
+    const auto gear=gamestate::MeleeEquipment();
+    const auto session=gamestate::LocalPlayer();
+    return weaponblood::Dirty(session,weaponblood::Item(gear,0))||weaponblood::Dirty(session,weaponblood::Item(gear,1));
+}
+void PaintBlades(ID3D12GraphicsCommandList* list,ID3D12Resource* src,unsigned eye){
+    const auto& world=viewWorld[eye];const auto& depth=turnDepths[eye];
+    if(!world.ok||!depth.ok||!(world.nearPlane>0)||!stageWorld.valid||!(stageWorld.upm>=1&&stageWorld.upm<=12))return;
+    if(!turnWarpTried){turnWarpTried=true;turnWarp.Initialize(device.Get(),turnFormat,&Say);}
+    if(!turnWarp.Ready())return;
+    const auto inv=math::Conjugate(world.turn);
+    const auto& f=views[eye].fov;
+    float projection[16];
+    math::Projection(f.angleLeft,f.angleRight,f.angleDown,f.angleUp,world.nearPlane,projection);
+    const auto desc=depth.texture->GetDesc(),target=src->GetDesc();
+    const float unit=1/stageWorld.upm;
+    const auto gear=gamestate::MeleeEquipment();
+    const auto session=gamestate::LocalPlayer();
+    const auto now=GetTickCount64();
+    std::vector<weaponblood::Draw> draws;
+    for(const auto& part:skel::WeaponSurfaces(motionInput.equipment)){
+        // A single equipped weapon always belongs to the main role. The
+        // melee collider is transient and may be absent while wiping.
+        const auto base=part.attachment*unit;
+        const auto& in=interactionInput;
+        int hand=part.hand<0?0:part.hand;
+        if(part.hand<0&&weaponblood::Item(gear,1)){
+            if(!in.stage.known||!in.tracked[0]||!in.tracked[1])continue;
+            const auto right=base-in.stage.World(in.hand[0].p),left=base-in.stage.World(in.hand[1].p);
+            hand=math::Dot(left,left)<math::Dot(right,right);
+        }
+        const int other=hand^1;
+        const auto palm=in.stage.World(in.hand[other].p);
+        math::Vec point{};
+        const bool touching=in.stage.known&&in.tracked[other]&&!interactionOutput.Holding(other)&&
+            weaponblood::Contact(part,unit,palm,point);
+        const auto amount=weaponblood::Sample(session,weaponblood::Item(gear,hand),now,touching?&point:nullptr);
+        if(!amount)continue;
+        weaponblood::Draw draw;draw.mesh=part.mesh;
+        auto& k=draw.constants;
+        k={projection[0],projection[5],-projection[8],-projection[9],
+           float(desc.Width)*depth.scale[0]/float(target.Width),float(desc.Height)*depth.scale[1]/float(target.Height),
+           world.nearPlane*unit,gamestate::EtherealWeapon(weaponblood::Item(gear,hand))?-amount:amount};
+        for(int i=0;i<4;++i){
+            const auto* row=part.world.data()+4*i;
+            const auto p=math::Rotate(inv,(math::Vec{row[0],row[1],row[2]}-(i==3?world.at:math::Vec{}))*unit);
+            k[8+i]=p.x;k[12+i]=p.y;k[16+i]=p.z;
+        }
+        draws.push_back(std::move(draw));
+    }
+    static uint64_t nextReport=0;
+    const bool report=now>=nextReport;
+    if(report)nextReport=now+10000;
+    if(draws.empty()){
+        if(report)Say("Frame weapon blood: dirty item, no matching posed surface");
+        return;
+    }
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition={src,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET};
+    list->ResourceBarrier(1,&barrier);
+    const auto triangles=turnWarp.Blood(device.Get(),list,depth.texture.Get(),depth.format,src,eye,draws);
+    if(report){
+        const auto& k=draws.front().constants;
+        char line[192];
+        std::snprintf(line,sizeof line,"Frame weapon blood: submitted %u triangles, stain %.3f, model origin in eye space %.3f %.3f %.3f m",
+                      triangles,std::abs(k[7]),k[11],k[15],k[19]);
+        Say(line);
+    }
+    std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+    list->ResourceBarrier(1,&barrier);
+}
 potions::SceneDepth ArmorSceneDepth(unsigned source) {
     if(!IceArmorDepthWanted()||source>1||!turnDepths[source].ok||!viewWorld[source].ok||
        !stageWorld.valid||!(stageWorld.upm>=1&&stageWorld.upm<=12))return {};
@@ -9918,8 +10011,11 @@ bool Copy(ID3D12Resource* src,Eye& e,reshade::api::command_queue* rq) {
     // the picture: neither is in the scene's depth, so by turns the eye not
     // drawn lays its own over (TurnEye) instead of moving these with the
     // depth behind them.
+    const bool blood=DirtyWeapon();
+    stainedWeaponVisible.store(blood,std::memory_order_relaxed);
+    turnDepths[eye].ok=((keepDepth&&keepTurns)||IceArmorDepthWanted()||blood)&&KeepDepth(e.commands.Get(),int(eye));
+    if(blood)PaintBlades(e.commands.Get(),src,eye);
     turnKept[eye]=keepTurns&&KeepTurn(e.commands.Get(),src,int(eye),D3D12_RESOURCE_STATE_COPY_SOURCE);
-    turnDepths[eye].ok=((keepDepth&&turnKept[eye])||IceArmorDepthWanted())&&KeepDepth(e.commands.Get(),int(eye));
     // and where the game's effects were in it (TurnDepth::keepEffects)
     if(keepDepth&&turnDepths[eye].ok)KeepEffects(e.commands.Get(),int(eye));else turnWarp.ForgetEffects(int(eye));
     // The death screen's look, on the world only: under the game's interface and the killer's plate.
@@ -11336,6 +11432,7 @@ float ReplayProjShift() {
     return .5f*(off(views[0].fov)-off(views[1].fov));
 }
 bool TurnDepthWanted() {return StereoRendering()==1;}
+bool WeaponBloodDepthWanted(){return stainedWeaponVisible.load(std::memory_order_relaxed);}
 bool IceArmorDepthWanted(){const auto until=armorDepthUntil.load(std::memory_order_relaxed);return until&&GetTickCount64()<=until;}
 bool TurnDepthReady() {
     std::lock_guard lock(mutex);
@@ -13194,6 +13291,7 @@ void Shutdown(bool preserveResolution) {
     bowLaserHue=-1;bowLaserAtlasPending=bowLaserImageReady=false;
     identifyArt=0;identifyTried=0;identifyAtlasPending=identifyImageReady=identifyShown=false;
     noticeWatch={};noticeCards.Clear();noticeCard={};noticePaintRequest=noticeRequestedSequence=noticePaintedSequence=0;noticeAtlasPending=noticeImageReady=false;
+    rubStream.Stop();weaponblood::rubSound.store(false);
     heartStream.Stop();heartPlaying=false;heartLevel.Reset();heartAt=0;heartHush.Reset();heartHealth=-1;
     guardStrain.Reset();strainOutput={};strainPaintKey=~0ull;strainPaintSession=0;strainPaintAt=0;strainAtlasPending=strainImageReady=strainSlotReported=false;
     if(staticChain&&pDestroySwapchain)pDestroySwapchain(staticChain);staticChain=pointerChain=leatherChain=XR_NULL_HANDLE;staticMaster.Reset();stashArtReady=stashShown=false;stashInput.Reset();stashPad=0;statsIconReady=statsShown=statsLit=false;grabHintReady=grabHintSigns=false;
@@ -13206,6 +13304,7 @@ void Shutdown(bool preserveResolution) {
     for(auto& layout:hapticLayouts)layout.store(0);hapticProfilesSaid={};
     for(auto& e:eyes){if(e.chain&&pDestroySwapchain)pDestroySwapchain(e.chain);e={};}
     mirrorSupported=mirrorMono=false;
+    stainedWeaponVisible.store(false,std::memory_order_relaxed);
     turnFrame=keepTurns=keepDepth=false;lastEyes={};viewBase={{{0,0,0,1},{0,0,0,1}}};viewWorld={};turnDepths={};turnCounts={};turnImages={};turnKept={};turnImagesFailed=turnWarpTried=false;turnWarp={};
     turnLayers={};layerKept={};turnTarget.Reset();layersFailed=false;deathPlate.Reset();plateWarp={};plateWarpTried=false;plateFollow={};deathLookCopy={};deathCorpseOk=false;bossWarp={};bossWarpTried=false;bossLookCopy={};placesKept={};placesKeptCount=0;
     turnCapture.left=0;turnCapture.buffer.Reset();turnCapture.size=0;turnCapture.list.Reset();turnCapture.allocator.Reset();
