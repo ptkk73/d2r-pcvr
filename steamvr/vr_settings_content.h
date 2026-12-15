@@ -566,8 +566,8 @@ inline constexpr Override Overrides[]={
      .help="How far away monsters notice you offline. 100% is the game's range; 300% is three times as far.",
      .format={.unit="%"}},
     // Monsters: Mercenary
-    {.id="gameplay.companion_ai",.page=View::Monsters,.section="Mercenary",.kind=RowKind::Toggle,.label="Smarter mercenary",
-     .help="Your mercenary keeps close in fights, spots monsters as far as they spot you, and is moved behind you if it gets stuck."},
+    {.id="gameplay.companion_ai",.page=View::Monsters,.section="Mercenary",.kind=RowKind::Toggle,.label="Mercenary control",
+     .help="On: the stance plaque on the Mercenary page (Default: the game's own AI) and gesture commands. Off: the mod leaves your mercenary to the game."},
     {.id="gameplay.companion_tactical_commands",.page=View::Monsters,.section="Mercenary",.kind=RowKind::Toggle,.label="Tactical commands",
      .help="Point at your mercenary, hold Grip and pull Trigger, aim and let go: hold ground, prioritize monsters, or regroup.",
      .beside=true,.besideLabel="Commands"},

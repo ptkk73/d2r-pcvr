@@ -49,9 +49,11 @@
 #include "../steamvr/stats_button.h"
 #include "../steamvr/stats_scroll.h"
 #include "../steamvr/respec_button.h"
+#include "../steamvr/merc_stance_button.h"
 #include "../steamvr/stash_buttons.h"
 #include "../steamvr/vr_keyboard.h"
 #include "respec.h"
+#include "companion_ai.h"
 #include "../steamvr/notice_card.h"
 #include "../steamvr/weapon_skills.h"
 #include "../steamvr/callback_ticket.h"
@@ -347,6 +349,7 @@ std::atomic<bool> g_statsButton{false};   // the tabbed menu alone: its Advanced
 // every 200 ms; when it was read (CursorItemHeld wants it recent).
 std::atomic<bool> g_cursorItem{false};
 std::atomic<uint64_t> g_cursorItemAt{0};
+std::atomic<bool> g_mercStanceButton{false};   // its Mercenary page alone: the merc stance plaque (merc_stance_button.h)
 std::atomic<bool> g_respecButton{false};  // its Character page alone: Reset Skills & Stats (respec_button.h)
 // Character creation with a hero picked: the name box is up, so the VR keyboard (vr_keyboard.h)
 // shows; the epoch changes each time it comes up anew. The box is read on the UI message thread.
@@ -1217,6 +1220,7 @@ SharedEvents::UiMessageAction __cdecl OnUiMessage(const PluginContext* ctx, cons
             Log("gamestate: no stash panel left; the Collection page goes");
         }
         g_respecButton.store(framevr::respecbutton::Shown(g_panels));
+        g_mercStanceButton.store(framevr::mercstancebutton::Shown(g_panels));
         {
             // CandidateListPanel: the game's list for a text box's input method - opened with character creation's name
             // box and with Browse Games' filter, and never closed (owner's 2026-11-17 log), so nothing over the menu.
@@ -1596,7 +1600,9 @@ bool CursorItemHeld(){return g_cursorItem.load()&&GetTickCount64()-g_cursorItemA
 uint64_t CursorItemReadAt(){return g_cursorItemAt.load();}
 #ifdef D2RVR_NATIVE_OPENXR
 bool RespecButtonShown(){return g_respecButton.load()&&respec::Available();}
+bool MercStanceButtonShown(){return g_mercStanceButton.load()&&::companionai::IsEnabled();}   // shown while Mercenary control (companion_ai) is on
 #else
+bool MercStanceButtonShown(){return false;}   // the mercenary AI is in the native OpenXR build only
 bool RespecButtonShown(){return false;}   // the reset engine is in the native OpenXR build only
 #endif
 uint32_t PanelChanges(){return g_panelChanges.load();}

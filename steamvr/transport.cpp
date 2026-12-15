@@ -133,6 +133,7 @@
 #include "stats_scroll.h"
 #include "menu_drop.h"
 #include "respec_button.h"
+#include "merc_stance_button.h"
 #include "stash_buttons.h"
 #include "collection_tab_button.h"
 #include "collection_draw.h"
@@ -194,6 +195,8 @@
 namespace gamepatches { std::string UploadPoolsLine(); }   // vr/game_patches.cpp: the upload pools' last 10 s
 
 namespace gamestate {bool CinemaPlaying();}
+namespace gamestate {bool MercStanceButtonShown();}
+namespace d2rcam {bool SaveMercStance(int stance);}   // vrcam.cpp: the stance in use at once, and saved to the ini
 namespace gamestate {bool FrontOptionsOpen();bool CloseFrontOptions();bool StoneMenuOpen();bool FrontSettingsOpen();bool FrontOverlayOpen();bool CloseFrontSettings();bool FrontMultiplayerOpen();bool CloseFrontMultiplayer();}
 namespace gamestate {bool MenuOpen();uint32_t WeaponType();uint32_t HandsKey();uint32_t WeaponSet();uint32_t WeaponClass();uint32_t TwoHanded();uint64_t LocalPlayer();uint32_t MenuEpoch();int AttackWsm(int hand);}
 namespace gamecmd {void RequestPotion(int slot);void CancelPotion();}
@@ -1541,6 +1544,12 @@ bool respecArtReady=false,respecShown=false,respecLit=false;
 statsbutton::Press respecPress;
 respecbutton::Button respecButton;
 respecbutton::Face respecFace=respecbutton::Face::Reset;
+// The merc stance plaque on the Mercenary page (merc_stance_button.h): a plain and a lit picture per
+// stance in the static image; a pull on it opens the menu of every stance (mercMenuOpen), where a pull on
+// a row picks that stance and saves it. mercMenuHover: the row under the laser, -1 none.
+bool mercStanceArtReady=false,mercStanceShown=false,mercStanceLit=false,mercMenuOpen=false;
+int mercMenuHover=-1;
+statsbutton::Press mercStancePress;
 // The VR keyboard for character creation's name box and D2RLoader's multiplayer panel (vr_keyboard.h),
 // its own board hinged under the menu (over the main menu's 3D board): its keys painted into the static
 // image, both layouts, small and with capitals; shown, which layout (keyboardText: the multiplayer
@@ -1848,6 +1857,7 @@ void ClearInput() {
     menuControls.Suspend();menuNavigation.Reset();nativeMenuPad={};laserClick={};npcConfirm.Reset();statsDrag.Reset();panelinput::UseController();
     stashInput.Reset();stashShown=false;stashPad=0;
     statsPress.Reset();statsShown=statsLit=false;statsPagesShown=statsPageCapture=false;menuDrop.Reset();
+    mercStancePress.Reset();mercStanceShown=mercStanceLit=mercMenuOpen=false;mercMenuHover=-1;
     handControls.Suspend();
     bodyCalibration.Suspend();
     tCross.Reset();tCrossScan=false;tCrossAnswered=tCrossHostile=false;
@@ -2664,11 +2674,15 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
     for(uint32_t i=count-std::min(optionalTail,count);i<count;++i)if(placeOf[i]<0)--left;
     std::array<const XrCompositionLayerBaseHeader*,32> placed{};
     std::array<SlotCopy,PlaceCount> copies{};size_t copyCount=0;
+    bool mercMenuInD=false;
     for(uint32_t i=0;i<count;++i) {
         const int p=placeOf[i];if(p<0)continue;
         if(Copied(PlaceKind(p))) {
             auto q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
             const auto r=q.subImage.imageRect;const Cell cell=CellOf(p);const Fit fit=Centre(cell,r.extent.width,r.extent.height);
+            constexpr auto menu=panelatlas::MercMenu;
+            if(p==1&&q.subImage.swapchain==staticChain&&r.offset.x==menu.x&&r.offset.y==menu.y&&
+               r.extent.width==menu.w&&r.extent.height==menu.h)mercMenuInD=true;
             // Only blood currently supplies a content revision here. Other panels
             // still copy, and overwrite/invalidate a blood entry in their cell.
             const bool blood=q.subImage.swapchain==sharedChain&&r.offset.x==panelatlas::Blood.x&&
@@ -2720,6 +2734,10 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         char line[320];std::snprintf(line,sizeof line,"Frame layers: %d pictures left out over ten seconds (no free place of their size, or not from an atlas, the native menus or the map: CONTRIBUTING.md, Panels in the headset; this frame %d of %u)",leftSince,left,count);
         Say(line);leftSince=0;leftSaidAt=GetTickCount64()+10000;
     }
+    // OpenXR draws in submission order. The tactics card occupies D, normally
+    // behind the leather and inventory. Keep it above both but below its markers.
+    static_assert(PlaceKind(1)==Kind::D&&PlaceKind(2)==Kind::Hide&&PlaceKind(3)==Kind::Ui);
+    if(mercMenuInD&&places>=4)std::rotate(placed.begin()+1,placed.begin()+2,placed.begin()+4);
     layers=placed;count=uint32_t(places);
     return true;
 }
@@ -2756,6 +2774,33 @@ std::vector<uint8_t> RespecLabel(const wchar_t* text,int w,int h,int maximumFont
         DrawTextW(dc,text,-1,&measured,DT_CALCRECT|DT_SINGLELINE|DT_NOPREFIX);
         fits=measured.right<=w-fontScaleHeight*7/16||px-2<fontScaleHeight/4;   // keep labels inset without scaling them with a taller face
         if(fits){RECT bounds{0,0,w,h};DrawTextW(dc,text,-1,&bounds,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);}
+        SelectObject(dc,before);DeleteObject(font);
+    }
+    GdiFlush();
+    coverage.resize(size_t(w)*h);const auto* b=static_cast<const uint8_t*>(bits);
+    for(size_t i=0;i<coverage.size();++i)coverage[i]=std::max({b[4*i],b[4*i+1],b[4*i+2]});
+    SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
+    return coverage;
+}
+// Left-aligned text as coverage (w x h), wrapped onto lines when `wrap`: GDI's antialiased Georgia, the
+// largest face up to `px` whose text fits the box (the merc stance menu's rows, merc_stance_button.h).
+std::vector<uint8_t> BlockLabel(const wchar_t* text,int w,int h,int px,bool wrap,bool bold) {
+    std::vector<uint8_t> coverage;
+    BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
+    void* bits=nullptr;HDC dc=CreateCompatibleDC(nullptr);
+    HBITMAP bitmap=dc?CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0):nullptr;
+    if(!dc||!bitmap||!bits){if(bitmap)DeleteObject(bitmap);if(dc)DeleteDC(dc);return coverage;}
+    auto old=SelectObject(dc,bitmap);std::memset(bits,0,size_t(w)*h*4);
+    SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));
+    const UINT flags=DT_LEFT|DT_NOPREFIX|(wrap?DT_WORDBREAK:(DT_SINGLELINE|DT_VCENTER));
+    bool drawn=false;
+    for(int size=px;size>=8&&!drawn;size-=1) {
+        HFONT font=CreateFontW(size,0,0,0,bold?FW_BOLD:FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Georgia");
+        auto before=SelectObject(dc,font);RECT measured{0,0,w,0};
+        DrawTextW(dc,text,-1,&measured,flags|DT_CALCRECT);
+        if((measured.right<=w&&measured.bottom<=h)||size==8){RECT bounds{0,0,w,h};DrawTextW(dc,text,-1,&bounds,flags);drawn=true;}
         SelectObject(dc,before);DeleteObject(font);
     }
     GdiFlush();
@@ -2927,6 +2972,52 @@ bool SetupStatic(DXGI_FORMAT eyeFormat) {
         ok=face(int(respecbutton::Face::Confirm),true,RespecLitConfirm)&&ok;
         return ok;
     }();
+    // The merc stance plaque: per stance its name over what it does, on the respec plaque's stone, plain and lit.
+    static_assert(MercStanceWidth==mercstancebutton::TexelWidth&&MercStanceHeight==mercstancebutton::TexelHeight&&
+                  MercStancePictures==mercstancebutton::Stances*2,"a plain and a lit picture per stance");
+    static_assert(MercMenuWidth==mercstancebutton::MenuTexelWidth&&MercMenuHeight==mercstancebutton::MenuTexelHeight&&
+                  MercMarkerSize==mercstancebutton::MarkerTexels,"the menu and its markers as painted");
+    const bool mercStancePainted=[&]{
+        namespace mb=mercstancebutton;
+        constexpr int w=mb::TexelWidth,h=mb::TexelHeight;
+        bool ok=true;
+        for(int i=0;i<MercStancePictures&&ok;++i) {
+            const int stance=i/2;const bool lit=(i%2)!=0;
+            auto px=respecbutton::PaintFace(w,h,lit);
+            const auto title=RespecLabel(mb::Titles[stance],w,mb::TitleHeight);
+            const auto hint=RespecLabel(mb::Hints[stance],w,mb::HintHeight);
+            if(title.empty()||hint.empty()){ok=false;break;}
+            std::vector<uint8_t> text(size_t(w)*h,0);
+            mb::Blit(text,title,w,h,mb::TitleTop,mb::TitleHeight);
+            mb::Blit(text,hint,w,h,mb::HintTop,mb::HintHeight);
+            respecbutton::Stamp(px,text,w,h,lit);
+            ok=put(px,MercStance(i));
+        }
+        // The open menu: a gold header, per stance its name in gold (the original's brightest) and two
+        // white lines on what it does; the two markers beside it.
+        if(ok) {
+            constexpr int W=mb::MenuTexelWidth,H=mb::MenuTexelHeight,textW=W-mb::MenuTextLeft-mb::MenuTextRight;
+            auto menu=mb::PaintMenu();
+            std::vector<uint8_t> gold(size_t(W)*H,0),original(size_t(W)*H,0),white(size_t(W)*H,0);
+            const auto header=BlockLabel(mb::MenuHeader,textW,mb::MenuHeaderHeight-16,34,false,true);
+            ok=!header.empty();
+            if(ok)mb::BlitAt(gold,header,W,H,mb::MenuTextLeft,8,textW,mb::MenuHeaderHeight-16);
+            for(int i=0;i<mb::Stances&&ok;++i) {
+                const int top=mb::MenuHeaderHeight+i*mb::MenuRowHeight+4;
+                const auto title=BlockLabel(mb::MenuTitles[i],textW,mb::MenuTitleHeight,30,false,true);
+                const auto lines=BlockLabel(mb::MenuLines[i],textW,mb::MenuLinesHeight,24,true,false);
+                if(title.empty()||lines.empty()){ok=false;break;}
+                mb::BlitAt(i==0?original:gold,title,W,H,mb::MenuTextLeft,top,textW,mb::MenuTitleHeight);
+                mb::BlitAt(white,lines,W,H,mb::MenuTextLeft,top+mb::MenuTitleHeight,textW,mb::MenuLinesHeight);
+            }
+            constexpr float goldRgb[3]={.93f,.77f,.44f},originalRgb[3]={1.f,.86f,.42f},whiteRgb[3]={.90f,.89f,.86f};
+            mb::StampColor(menu,gold,W,H,goldRgb);
+            mb::StampColor(menu,original,W,H,originalRgb);
+            mb::StampColor(menu,white,W,H,whiteRgb);
+            ok=ok&&put(menu,MercMenu)&&put(mb::PaintMarker(true),MercMarker(0))&&put(mb::PaintMarker(false),MercMarker(1));
+        }
+        return ok;
+    }();
     bool stashPainted=true;
     for(int i=0;i<stashbuttons::ButtonCount*2;++i) {
         const bool lit=(i%2)!=0;
@@ -2993,6 +3084,8 @@ bool SetupStatic(DXGI_FORMAT eyeFormat) {
     keyboardArtReady=keyboardPainted;
     if(!keyboardPainted)Say("Frame panels: the VR keyboard could not be painted; it stays hidden");
     respecArtReady=respecPainted;
+    mercStanceArtReady=mercStancePainted;
+    if(!mercStancePainted)Say("Frame panels: the merc stance plaque could not be painted; it stays hidden ([gameplay] companion_stance still applies)");
     if(!respecPainted)Say("Frame panels: Reset Skills & Stats could not be painted; the button stays hidden");
     if(!statsPainted)Say("Frame panels: the Advanced Stats button could not be painted; the menu button alone opens it");
     pointerChain=staticChain;
@@ -3419,7 +3512,7 @@ void ChatStep(){
 void MenuPointer(const menus::Pad& controls) {
     nativeMenuPad={};
     pointerVisible=pointerHit=keyboardPointer=false;
-    if(settingsModel.open||bodyCalibration.Active()||calibrationRelease.blocked){ReleaseModClicks();panelinput::ItemHover(false);menuDrop.Reset();stashInput.Reset();stashShown=false;stashPad=0;respecShown=false;respecButton.Hide();keyboardShown=false;keyboardLit=-1;return;}
+    if(settingsModel.open||bodyCalibration.Active()||calibrationRelease.blocked){ReleaseModClicks();panelinput::ItemHover(false);menuDrop.Reset();stashInput.Reset();stashShown=false;stashPad=0;respecShown=false;respecButton.Hide();mercStanceShown=mercStanceLit=mercMenuOpen=false;mercMenuHover=-1;keyboardShown=false;keyboardLit=-1;return;}
     const bool spatialReady=spatialMode&&SurfacePlaced()&&uiCrop[2]>0;
     const bool uiActive=(panelMode&&menuPlaced)||spatialReady;
     const auto surfacePose=spatialMode?UiSurfacePose():menuPose;
@@ -3552,6 +3645,27 @@ void MenuPointer(const menus::Pad& controls) {
         if(respecButton.Click(respecNow,respecEngine)) {
             if(!respec::Request()){respecButton.Refused();Say("Frame panels: Reset Skills & Stats refused (not an offline game, or a reset already running)");}
         } else if(respecButton.Confirming())Say("Frame panels: Reset Skills & Stats - Confirm? shown");
+    }
+    // The merc stance plaque on the Mercenary page (merc_stance_button.h): as above, the laser on it
+    // moves no game cursor and its trigger is never the game's. A pull on it opens the menu of every
+    // stance over the page; there a pull on a row picks that stance, a pull anywhere else closes it.
+    mercStanceShown=mercStanceArtReady&&spatialReady&&!journalMode&&gamestate::MercStanceButtonShown();
+    if(!mercStanceShown)mercMenuOpen=false;
+    const bool mercAim=aimTracked&&pointerHit&&!(mouseDown||rightMouseDown);
+    const auto mercStanceSpot=mercStanceShown&&!mercMenuOpen?mercstancebutton::Place(surface.width,surface.height):mercstancebutton::Spot{};
+    const bool onMercStance=mercStanceShown&&!mercMenuOpen&&!onStats&&mercAim&&
+        mercstancebutton::Hit(mercStanceSpot,surface.width,surface.height,hit.u,hit.v);
+    const auto mercMenuSpot=mercMenuOpen?mercstancebutton::MenuPlace(surface.width,surface.height):mercstancebutton::Spot{};
+    const bool onMercMenu=mercMenuOpen&&mercAim&&mercstancebutton::Hit(mercMenuSpot,surface.width,surface.height,hit.u,hit.v);
+    mercMenuHover=onMercMenu?mercstancebutton::MenuRow(mercMenuSpot,surface.width,surface.height,hit.u,hit.v):-1;
+    mercStanceLit=onMercStance;
+    if(mercStancePress.Step((onMercStance||mercMenuOpen)&&uiActive,pressed,respecNow)) {
+        if(!mercMenuOpen){mercMenuOpen=true;Say("Frame panels: merc stance menu open");}
+        else {
+            if(mercMenuHover>=0&&!::d2rcam::SaveMercStance(mercMenuHover))
+                Say("Frame panels: merc stance changed for this session; the ini could not be written");
+            mercMenuOpen=false;mercMenuHover=-1;
+        }
     }
     // The old tab plaques stay away: back in for a test (2026-11-20) they pulsed the bumpers,
     // which turn the shared pages, not the tabs, covered the page's filters and left the page
@@ -3792,7 +3906,7 @@ void MenuPointer(const menus::Pad& controls) {
             }
         }
     }
-    const bool onButton=onStats||onRespec||stashHover>=0||onKeyboard||onCollectionTab||onCollectionPage||onBlockedArrow||plaqueHover>=0||
+    const bool onButton=onStats||onRespec||onMercStance||onMercMenu||stashHover>=0||onKeyboard||onCollectionTab||onCollectionPage||onBlockedArrow||plaqueHover>=0||
                         statsPageHover>=0||statsPageCapture;   // a stamped button: no game cursor, no game trigger
     // An item on the game's cursor and a trigger pull begun off the menu's art (past or on the
     // hide, or the band's see-through margins): the pad's X, the controller menu's own Drop for
@@ -3824,7 +3938,7 @@ void MenuPointer(const menus::Pad& controls) {
     // navigation" / "laser navigation" every second while walking and turning), hiding it.
     menus::Pad navigation=controls;
     if(leatherMode&&leatherShown.load())navigation.lx=navigation.ly=navigation.rx=navigation.ry=0;
-    if(onButton||onNativeSlots||statsPress.Held()||respecPress.Held()||stashInput.Held()||keyboardPress.Held()||dropOwns)navigation.rt=0;   // a button's or the drop's trigger is never the game's RT
+    if(onButton||onNativeSlots||statsPress.Held()||respecPress.Held()||mercStancePress.Held()||stashInput.Held()||keyboardPress.Held()||dropOwns)navigation.rt=0;   // a button's or the drop's trigger is never the game's RT
     // At the stash a stick pushed left or right turns the tab (below), so it does not take the
     // laser's place either (owner 2026-11-21).
     // Only with the laser: once navigation is the game's own (A / B / X / Y), its sticks, triggers
@@ -11340,6 +11454,31 @@ void EndPair() {
             respecLit&&respecFace==respecbutton::Face::Confirm?panelatlas::RespecLitConfirm:int(respecFace);
         motionQuad(respecQuad,XrPose({p,q}),spot.width,spot.height,Rect(panelatlas::Respec(picture)),staticChain);
         respecQuad.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;   // premultiplied (SetupStatic)
+    }
+    // The merc stance plaque, a hair in front of the Mercenary page's row under the art (MenuPointer), or,
+    // open, its menu over the page with the row under the laser and the stance in use marked. The Character
+    // page's respec plaque never shows with them: the plaque shares the 512 class's places with it; the menu
+    // takes the largest class's (VR Settings', never open with it) and its markers two of the smallest.
+    XrCompositionLayerQuad mercStanceQuad{XR_TYPE_COMPOSITION_LAYER_QUAD},mercCurrentQuad{XR_TYPE_COMPOSITION_LAYER_QUAD},
+        mercHoverQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    if(book.subImage.swapchain&&mercStanceShown&&staticChain) {
+        const auto size=UiSurfaceSize();
+        const auto at=UiSurfacePose();const auto q=Q(at.orientation);
+        const auto quad=[&](XrCompositionLayerQuad& layer,mercstancebutton::Spot spot,float z,panelatlas::Region region) {
+            if(!(spot.width>0))return;
+            const auto p=V(at.position)+math::Rotate(q,{spot.x,spot.y,z});
+            motionQuad(layer,XrPose({p,q}),spot.width,spot.height,Rect(region),staticChain);
+            layer.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;   // premultiplied (SetupStatic)
+        };
+        const int stance=int(::companionai::GetStance());
+        if(!mercMenuOpen)
+            quad(mercStanceQuad,mercstancebutton::Place(size.width,size.height),.004f,panelatlas::MercStance(stance*2+(mercStanceLit?1:0)));
+        else {
+            const auto menu=mercstancebutton::MenuPlace(size.width,size.height);
+            quad(mercStanceQuad,menu,.006f,panelatlas::MercMenu);
+            quad(mercCurrentQuad,mercstancebutton::MarkerPlace(menu,stance,true),.008f,panelatlas::MercMarker(0));
+            if(mercMenuHover>=0)quad(mercHoverQuad,mercstancebutton::MarkerPlace(menu,mercMenuHover,false),.008f,panelatlas::MercMarker(1));
+        }
     }
     XrCompositionLayerQuad stashQuads[stashbuttons::ButtonCount]={};
     for(auto& quad:stashQuads)quad.type=XR_TYPE_COMPOSITION_LAYER_QUAD;

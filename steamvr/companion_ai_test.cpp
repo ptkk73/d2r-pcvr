@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -246,6 +247,8 @@ bool PlayHeroSound(int sound) {
 
 int main() {
     using namespace framevr::companionai;
+    // The smarter AI's own tests first: they run under Bodyguard (Default leaves the mercenary to the game).
+    companionai::ConfigureStance(MercStance::Bodyguard);
 
     // =========================================================================
     // 1. Detection Range Scaling Tests
@@ -1551,6 +1554,224 @@ int main() {
             companionai::CancelTacticalOrder();
             companionai::g_pendingRegroupMove.store(false);
         }
+    }
+
+    // Merc stance: the pure policy
+    {
+        using framevr::companionai::MercStance;
+        assert(MercStanceFromSetting(0.0f) == MercStance::Default);
+        assert(MercStanceFromSetting(1.0f) == MercStance::Bodyguard);
+        assert(MercStanceFromSetting(2.0f) == MercStance::Defensive);
+        assert(MercStanceFromSetting(3.0f) == MercStance::Aggressive);
+        assert(MercStanceFromSetting(4.0f) == MercStance::Passive);
+        assert(MercStanceFromSetting(5.0f) == MercStance::MeatShield);
+        assert(MercStanceFromSetting(6.0f) == MercStance::Default);
+        assert(MercStanceFromSetting(-1.0f) == MercStance::Default);
+        assert(MercStanceFromSetting(NAN) == MercStance::Default);
+        // Default: the game's own AI - its own sight, no veto, no stepping in, no walk back, no quarry.
+        assert(!StanceAutomatic(MercStance::Default) && StanceAutomatic(MercStance::Bodyguard) && StanceAutomatic(MercStance::MeatShield));
+        assert(StanceDetectRange(MercStance::Default, 37) == DefaultDetectRange);
+        assert(StanceAllowsTarget(MercStance::Default, Vec2{ 104.0f, 100.0f }, Vec2{ 100.0f, 100.0f }, Vec2{ 100.0f, 140.0f }, true));
+        assert(!StancePeels(MercStance::Default) && StanceRegroupDistance(MercStance::Default) == 0.0f);
+        assert(!StanceShouldRegroup(MercStance::Default, Vec2{ 100.0f, 140.0f }, Vec2{ 100.0f, 100.0f }, 1, 1000, 0));
+        assert(!StanceDisengages(MercStance::Default, Vec2{ 100.0f, 140.0f }, Vec2{ 100.0f, 100.0f }));
+        assert(std::string_view(MercStanceName(MercStance::Default)) == "Default" &&
+               std::string_view(MercStanceName(MercStance::Bodyguard)) == "Bodyguard");
+
+        assert(StanceDetectRange(MercStance::Bodyguard, 37) == 37);
+        assert(StanceDetectRange(MercStance::Aggressive, 37) == MaxDetectRange);
+        assert(StanceDetectRange(MercStance::Defensive, 37) == DefaultDetectRange);
+        assert(StanceDetectRange(MercStance::Passive, 37) == DefaultDetectRange);
+
+        const Vec2 player{ 100.0f, 100.0f };
+        const Vec2 merc{ 104.0f, 100.0f };
+        const Vec2 nearPlayer{ 100.0f, 108.0f };   // 8 from you, 8.9 from the mercenary
+        const Vec2 farAway{ 100.0f, 120.0f };      // 20 from you
+        const Vec2 atMerc{ 106.0f, 100.0f };       // 2 from the mercenary, 6 from you
+        assert(StanceAllowsTarget(MercStance::Bodyguard, merc, player, farAway, true));
+        assert(StanceAllowsTarget(MercStance::Aggressive, merc, player, farAway, true));
+        assert(StanceAllowsTarget(MercStance::Defensive, merc, player, nearPlayer, true));
+        assert(!StanceAllowsTarget(MercStance::Defensive, merc, player, farAway, true));
+        assert(StanceAllowsTarget(MercStance::Defensive, merc, player, farAway, false));   // you unknown: no veto
+        assert(StanceAllowsTarget(MercStance::Defensive, merc, player, atMerc, true));
+        assert(!StanceAllowsTarget(MercStance::Passive, merc, player, nearPlayer, true));
+        assert(StanceDetectRange(MercStance::MeatShield, 37) == DefaultDetectRange);
+        assert(StanceAllowsTarget(MercStance::MeatShield, merc, player, atMerc, true));          // beside you, on it
+        assert(!StanceAllowsTarget(MercStance::MeatShield, merc, player, nearPlayer, true));     // not on it
+        assert(!StanceAllowsTarget(MercStance::MeatShield, Vec2{ 100.0f, 108.0f }, player,
+                                   Vec2{ 100.0f, 109.0f }, true));                              // on it, but 8 from you
+        assert(!StancePeels(MercStance::MeatShield));
+        assert(!StanceDisengages(MercStance::MeatShield, merc, player));                       // 4 from you
+        assert(StanceDisengages(MercStance::MeatShield, Vec2{ 100.0f, 107.0f }, player));      // 7 from you
+        assert(!StanceDisengages(MercStance::Passive, Vec2{ 100.0f, 107.0f }, player));
+        assert(StanceShouldRegroup(MercStance::MeatShield, Vec2{ 100.0f, 107.0f }, player, 4, 1000, 0));   // even mid-swing
+        assert(StanceShouldRegroup(MercStance::MeatShield, Vec2{ 100.0f, 107.0f }, player, 3, 1000, 0));   // or struck
+        {
+            const Vec2 anchor{ 102.0f, 98.0f };   // 2.8 from you: inside the rest distance, kept
+            const Vec2 spot = MeatShieldSpot(player, Vec2{ 100.0f, 108.0f }, true, anchor);
+            assert(std::fabs(spot.x - 100.0f) < 1e-4f && std::fabs(spot.y - 102.5f) < 1e-4f);
+            const Vec2 none = MeatShieldSpot(player, Vec2{ 100.0f, 108.0f }, false, anchor);
+            assert(none.x == anchor.x && none.y == anchor.y);
+            const Vec2 distant = MeatShieldSpot(player, Vec2{ 100.0f, 130.0f }, true, anchor);   // not `far`: a Windows macro
+            assert(distant.x == anchor.x && distant.y == anchor.y);
+            const Vec2 pulled = MeatShieldSpot(player, Vec2{}, false, Vec2{ 106.0f, 100.0f });   // 6 out: pulled to 3
+            assert(std::fabs(pulled.x - 103.0f) < 1e-4f && std::fabs(pulled.y - 100.0f) < 1e-4f);
+        }
+        assert(StanceAllowsTarget(MercStance::Passive, merc, player, atMerc, true));   // self-defense
+
+        assert(StancePeels(MercStance::Bodyguard) && StancePeels(MercStance::Defensive));
+        assert(!StancePeels(MercStance::Aggressive) && !StancePeels(MercStance::Passive));
+
+        const Vec2 strayed{ 100.0f, 110.0f };   // 10 from you
+        const Vec2 close{ 100.0f, 107.0f };     // 7 from you
+        assert(StanceShouldRegroup(MercStance::Defensive, strayed, player, 1, 1000, 0));
+        assert(!StanceShouldRegroup(MercStance::Defensive, close, player, 1, 1000, 0));
+        assert(StanceShouldRegroup(MercStance::Passive, close, player, 1, 1000, 0));
+        assert(!StanceShouldRegroup(MercStance::Defensive, strayed, player, 4, 1000, 0));   // attacking
+        assert(!StanceShouldRegroup(MercStance::Defensive, strayed, player, 3, 1000, 0));   // struck
+        assert(!StanceShouldRegroup(MercStance::Defensive, strayed, player, 1, 1000, 700)); // too soon
+        assert(StanceShouldRegroup(MercStance::Defensive, strayed, player, 1, 1400, 700));
+        assert(!StanceShouldRegroup(MercStance::Bodyguard, strayed, player, 1, 1000, 0));
+        assert(!StanceShouldRegroup(MercStance::Aggressive, strayed, player, 1, 1000, 0));
+
+        const SeekCandidate seek[] = {
+            { 1, { 100.0f, 125.0f }, true },   // beyond 20 of you
+            { 2, { 110.0f, 100.0f }, true },   // 6 from the mercenary
+            { 3, { 105.0f, 101.0f }, false },  // nearest, but out of sight
+            { 4, { 90.0f, 100.0f }, true },    // 14 from the mercenary
+        };
+        assert(SelectAggressiveTarget(seek, merc, player, 0) == 2);
+        assert(SelectAggressiveTarget(seek, merc, player, 4) == 4);   // keeps its quarry
+        assert(SelectAggressiveTarget(seek, merc, player, 1) == 2);   // a quarry out of reach is dropped
+        assert(SelectAggressiveTarget(std::span<const SeekCandidate>{}, merc, player, 2) == 0);
+
+        // Each act's mercenary: ranged ones shoot from behind you, the Act 2 one keeps its aura on you.
+        using framevr::companionai::MercRole;
+        assert(MercRoleFor(MonStatsIndex::Rogue) == MercRole::Archer && MercRoleFor(MonStatsIndex::IronWolf) == MercRole::Caster);
+        assert(MercRoleFor(MonStatsIndex::Desert) == MercRole::Aura);
+        assert(MercRoleFor(MonStatsIndex::Barbarian1) == MercRole::Melee && MercRoleFor(MonStatsIndex::Barbarian2) == MercRole::Melee);
+        assert(MercRoleFor(0) == MercRole::Melee && RangedRole(MercRole::Archer) && RangedRole(MercRole::Caster) &&
+               !RangedRole(MercRole::Aura) && !RangedRole(MercRole::Melee));
+        const Vec2 guardEdge{ 100.0f, 112.0f };   // 12 from you: past melee Defensive's 10, inside the ranged 14
+        assert(!StanceAllowsTarget(MercStance::Defensive, merc, player, guardEdge, true, MercRole::Melee));
+        assert(StanceAllowsTarget(MercStance::Defensive, merc, player, guardEdge, true, MercRole::Archer));
+        assert(StanceAllowsTarget(MercStance::Defensive, merc, player, guardEdge, true, MercRole::Caster));
+        assert(!StanceAllowsTarget(MercStance::Defensive, merc, player, farAway, true, MercRole::Archer));
+        // Meat shield: a ranged one shoots what comes near you from beside you; melee only what is on it.
+        assert(StanceAllowsTarget(MercStance::MeatShield, merc, player, nearPlayer, true, MercRole::Caster));
+        assert(!StanceAllowsTarget(MercStance::MeatShield, merc, player, nearPlayer, true, MercRole::Melee));
+        assert(!StanceAllowsTarget(MercStance::MeatShield, merc, player, farAway, true, MercRole::Archer));
+        assert(!StanceAllowsTarget(MercStance::MeatShield, Vec2{ 100.0f, 108.0f }, player, nearPlayer, true, MercRole::Archer));   // past its leash
+        assert(!StanceAllowsTarget(MercStance::Passive, merc, player, nearPlayer, true, MercRole::Archer));   // Passive never starts one
+        {
+            const Vec2 behind = MeatShieldSpot(player, Vec2{ 100.0f, 108.0f }, true, Vec2{ 102.0f, 98.0f }, MercRole::Archer);
+            assert(std::fabs(behind.x - 100.0f) < 1e-4f && std::fabs(behind.y - 97.0f) < 1e-4f);   // 3 behind, away from it
+            const Vec2 front = MeatShieldSpot(player, Vec2{ 100.0f, 108.0f }, true, Vec2{ 102.0f, 98.0f }, MercRole::Aura);
+            assert(std::fabs(front.y - 102.5f) < 1e-4f);   // the Act 2 one in front: its Holy Freeze slows them there
+        }
+        const Vec2 sixOut{ 100.0f, 106.0f };   // inside melee Defensive's 8, outside the aura's 5
+        assert(!StanceShouldRegroup(MercStance::Defensive, sixOut, player, 1, 1000, 0, MercRole::Melee));
+        assert(StanceShouldRegroup(MercStance::Defensive, sixOut, player, 1, 1000, 0, MercRole::Aura));
+        assert(StanceShouldRegroup(MercStance::Passive, sixOut, player, 1, 1000, 0, MercRole::Aura));
+        assert(StanceRegroupDistance(MercStance::MeatShield, MercRole::Aura) == MeatShieldLeash);
+        assert(StanceSeekRadius(MercRole::Aura) < StanceSeekRadius(MercRole::Melee) &&
+               StanceSeekRadius(MercRole::Archer) == AggressiveSeekRadius);
+        const SeekCandidate auraSeek[] = { { 7, { 100.0f, 116.0f }, true } };   // 16 from you
+        assert(SelectAggressiveTarget(auraSeek, merc, player, 0) == 7);
+        assert(SelectAggressiveTarget(auraSeek, merc, player, 0, StanceSeekRadius(MercRole::Aura)) == 0);
+    }
+
+    // Merc stance: the native target filter and the aggressive override
+    {
+        companionai::CancelTacticalOrder();
+        companionai::g_enabled.store(true);
+        companionai::g_inRetreatState.store(false);
+        companionai::g_activePeelTargetId.store(0);
+        companionai::g_activeHoldTargetId.store(0);
+        companionai::g_lastHirelingId.store(12345);
+        companionai::g_lastPlayerPosX.store(100.0f);
+        companionai::g_lastPlayerPosY.store(100.0f);
+
+        alignas(8) uint8_t mercUnit[0x80]{};
+        alignas(8) uint16_t mercPath[32]{};
+        mercPath[1] = 104;
+        mercPath[3] = 100;
+        const uint32_t mercHeader[4] = { 1, 338, 12345, 1 };
+        std::memcpy(mercUnit, mercHeader, sizeof(mercHeader));
+        const uintptr_t mercPathPtr = reinterpret_cast<uintptr_t>(mercPath);
+        std::memcpy(mercUnit + 0x38, &mercPathPtr, sizeof(mercPathPtr));
+        const uintptr_t merc = reinterpret_cast<uintptr_t>(mercUnit);
+
+        alignas(8) uint8_t enemyUnit[0x80]{};
+        alignas(8) uint16_t enemyPath[32]{};
+        const uint32_t enemyHeader[4] = { 1, 1, 777, 1 };
+        std::memcpy(enemyUnit, enemyHeader, sizeof(enemyHeader));
+        const uintptr_t enemyPathPtr = reinterpret_cast<uintptr_t>(enemyPath);
+        std::memcpy(enemyUnit + 0x38, &enemyPathPtr, sizeof(enemyPathPtr));
+        const uintptr_t enemy = reinterpret_cast<uintptr_t>(enemyUnit);
+        enemyPath[1] = 100;
+        enemyPath[3] = 120;   // 20 from you
+
+        companionai::ConfigureStance(framevr::companionai::MercStance::Default);   // the game's own pick stands
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == enemy);
+        {
+            companionai::g_activePeelTargetId.store(0);   // Default's tick never sets one
+            uintptr_t none = 1;
+            assert(!companionai::TryOverrideCombatTarget(0x20000, merc, none) && none == 0);
+        }
+        companionai::ConfigureStance(framevr::companionai::MercStance::Bodyguard);
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == enemy);
+        companionai::ConfigureStance(framevr::companionai::MercStance::Defensive);
+        assert(companionai::GetStance() == framevr::companionai::MercStance::Defensive);
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == 0);
+        enemyPath[3] = 108;   // 8 from you
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == enemy);
+        companionai::ConfigureStance(framevr::companionai::MercStance::Passive);
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == 0);
+        enemyPath[1] = 106;
+        enemyPath[3] = 100;   // right next to the mercenary
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == enemy);
+
+        // Stances apply with tactical commands off too
+        companionai::ConfigureTacticalCommands(false);
+        enemyPath[1] = 100;
+        enemyPath[3] = 120;
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == 0);
+        companionai::ConfigureTacticalCommands(true);
+
+        // Aggressive: the tick's quarry overrides the game's pick
+        companionai::ConfigureStance(framevr::companionai::MercStance::Aggressive);
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == enemy);
+        melee::g_testServerUnit = enemy;
+        companionai::g_stanceSeekTargetId.store(777);
+        uintptr_t quarry = 0;
+        assert(companionai::TryOverrideCombatTarget(0x20000, merc, quarry));
+        assert(quarry == enemy);
+        companionai::g_stanceSeekTargetId.store(778);   // a different unit at that slot: not taken
+        assert(!companionai::TryOverrideCombatTarget(0x20000, merc, quarry));
+        // Meat shield: far from you it takes no target at all, so it breaks off
+        companionai::ConfigureStance(framevr::companionai::MercStance::MeatShield);
+        mercPath[1] = 100;
+        mercPath[3] = 108;   // 8 from you
+        quarry = 0x99999;
+        assert(companionai::TryOverrideCombatTarget(0x20000, merc, quarry));
+        assert(quarry == 0);
+        mercPath[1] = 104;
+        mercPath[3] = 100;   // 4 from you: the game's pick goes to the filter
+        assert(!companionai::TryOverrideCombatTarget(0x20000, merc, quarry));
+        enemyPath[1] = 106;
+        enemyPath[3] = 100;
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == enemy);
+        enemyPath[1] = 100;
+        enemyPath[3] = 108;
+        assert(companionai::FilterNativeCombatTarget(0x20000, merc, enemy) == 0);
+
+        // Changing the stance forgets the quarry
+        companionai::g_stanceSeekTargetId.store(777);
+        companionai::ConfigureStance(framevr::companionai::MercStance::Bodyguard);
+        assert(companionai::g_stanceSeekTargetId.load() == 0);
+        assert(!companionai::TryOverrideCombatTarget(0x20000, merc, quarry));
+        melee::g_testServerUnit = 0;
     }
 
     return 0;

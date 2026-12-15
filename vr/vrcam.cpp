@@ -1440,6 +1440,8 @@ void LoadSettings() {
         IniF(L"gameplay",L"companion_ai",1.0f)))!=0&&g_set.platform.load()==1);
     companionai::ConfigureDistressSound((int)IniF(L"gameplay",L"companion_distress_sound",1));
     companionai::ConfigurePeel(IniF(L"gameplay",L"companion_peel",1.0f)!=0.0f);
+    // Merc stance: set on the tabbed menu's Mercenary page (merc_stance_button.h), saved by SaveMercStance.
+    companionai::ConfigureStance(framevr::companionai::MercStanceFromSetting(IniF(L"gameplay",L"companion_stance",0.0f)));
     companionai::ConfigureTacticalCommands(int(framevr::settings::Normalize(framevr::settings::CompanionTactical,
         IniF(L"gameplay",L"companion_tactical_commands",1.0f)))!=0&&g_set.platform.load()==1);
 #endif
@@ -14062,6 +14064,18 @@ bool SaveBodyTuning(int knob, float value) {
     wchar_t text[32]; swprintf_s(text, L"%g", double(value));
     return WritePrivateProfileStringW(L"bodies", framevr::limbs::KnobTable[size_t(knob)].key, text, g_iniPath) != FALSE;
 }
+#ifdef D2RVR_NATIVE_OPENXR
+// The Mercenary page's stance plaque (merc_stance_button.h): the stance at once in use, and saved as
+// [gameplay] companion_stance (the reload that follows reads the same value).
+bool SaveMercStance(int stance) {
+    const auto s = framevr::companionai::MercStanceFromSetting(float(stance));
+    companionai::ConfigureStance(s);
+    wchar_t text[8]; swprintf_s(text, L"%d", int(s));
+    const bool saved = WritePrivateProfileStringW(L"gameplay", L"companion_stance", text, g_iniPath) != FALSE;
+    LogF("vrcam: merc stance %s from the Mercenary page%s", framevr::companionai::MercStanceName(s), saved ? "" : " (not saved: the ini could not be written)");
+    return saved;
+}
+#endif
 }
 
 #ifdef D2RVR_NATIVE_OPENXR

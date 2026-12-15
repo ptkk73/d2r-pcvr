@@ -10,9 +10,10 @@ int main() {
     const Region statics[]={Gameplay,Pointer,Compass,Leather,Stats,StatsLit,MenuAlert,StatsPage(0),StatsPage(1),
         Respec(0),Respec(1),Respec(2),Respec(3),Respec(4),Respec(5),Respec(6),Respec(7),Stash(0),Stash(1),Stash(2),Stash(3),
         Keyboard,KeyboardLit,KeyboardCaps,KeyboardCapsLit,TextKeyboard,TextKeyboardLit,TextKeyboardCaps,TextKeyboardCapsLit,GrabHint,
-        ChatKeyboard(0),ChatKeyboard(1),ChatKeyboard(2),ChatKeyboard(3),ChatKeyboard(4),ChatKeyboard(5),Digits,DigitsLit,TabHighlight};
+        ChatKeyboard(0),ChatKeyboard(1),ChatKeyboard(2),ChatKeyboard(3),ChatKeyboard(4),ChatKeyboard(5),Digits,DigitsLit,TabHighlight,
+        MercStance(0),MercStance(1),MercStance(2),MercStance(3),MercStance(4),MercStance(5),MercStance(6),MercStance(7),MercStance(8),MercStance(9),MercStance(10),MercStance(11),MercMenu,MercMarker(0),MercMarker(1)};
     constexpr int Statics=int(sizeof statics/sizeof statics[0]);
-    static_assert(Statics==31+RespecPictures,"every static picture checked");   // #608's three and #639's three
+    static_assert(Statics==31+RespecPictures+MercStancePictures+3,"every static picture checked");   // #608's three and #639's three
     const Region shared[]={Settings,Blood,Strain,Notice,BowLaser,ArcaneDecay,Glyph,Cursor,Chat,Allies,Interaction,Companions,Collection};
     constexpr int Shared=int(sizeof shared/sizeof shared[0]);
     // The wrist's pictures as their painters make them (UploadShared refuses any other size without a word).
@@ -38,6 +39,10 @@ int main() {
     assert(Stats.w==StatsSize&&Stats.h==StatsSize&&StatsLit.w==StatsSize&&StatsLit.h==StatsSize);
     assert(Respec(0).w==RespecWidth&&Respec(0).h==RespecHeight&&RespecWidth==5*RespecHeight);
     assert(RespecLitReset<RespecPictures&&RespecLitConfirm<RespecPictures);
+    // The merc stance plaques: a plain and a lit one per stance, under everything else.
+    assert(MercStance(0).w==MercStanceWidth&&MercStance(0).h==MercStanceHeight&&MercStanceWidth==4*MercStanceHeight);
+    assert(MercStance(0).y>=StaticBelow&&MercMenu.y>MercStance(MercStancePictures-1).y&&MercMenu.y+MercMenu.h==StaticHeight);
+    assert(MercMenu.w==1024&&MercMenu.h==768&&MercMarker(1).w==MercMarkerSize);
     // Each keyboard's four pictures the size its layout paints (vr_keyboard.h PaintKeys), picked by KeyboardPicture.
     using framevr::keyboard::TexelWidth,framevr::keyboard::TexelHeight;
     for(bool text:{false,true})for(bool capitals:{false,true})for(bool lit:{false,true}) {
