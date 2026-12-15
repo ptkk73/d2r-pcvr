@@ -11,6 +11,7 @@
 //
 // Bump Current, here and in setup_generation.py, with a line below, whenever Setup installs or changes anything
 // the DLL alone does not carry: the loader, layouts, shaders, prepared art, Windows settings it needs.
+//   7  2026-12-15  Held shield geometry in d2r_vr_potions, for blood on shields (prepare_potions.py cache v7)
 //   6  2026-12-15  Runeword guide text in every game language (rune_guide_text.tsv beside the plugin)
 //   5  2026-12-15  Runeword catalog with each word's ladder seasons (collection.tsv's ladder column)
 //   4  2026-12-13  Voice helper with microphone monitoring before training
@@ -18,9 +19,9 @@
 //   2  2026-12-05  Depth-based grip targeting shaders, including D2R_GripSurface.fxh
 //   1  2026-12-03  D2RLoader 1.4.0-beta, Control Flow Guard on for D2RLoader.exe (#649)
 namespace framevr::setupgen {
-inline constexpr int Current = 6;
+inline constexpr int Current = 7;
 // What the current generation needs that an older Setup did not put there, for the player.
-inline constexpr const char* Needs = "Updated voice recognition helper and the runeword guide in your game's language";
+inline constexpr const char* Needs = "Updated voice recognition helper, the runeword guide in your game's language, and held shield geometry for blood on shields";
 
 // The generation an install record says Setup installed: its "setup_generation" number, 0 when the record has none
 // (every Setup before generations were recorded), -1 when there is no record.
