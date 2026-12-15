@@ -14053,6 +14053,9 @@ DWORD WINAPI UpdateThread(void*) {
             CampfireTick();
         }
     }
+#ifdef D2RVR_NATIVE_OPENXR
+    vrsettings::FlushStains(g_iniPath);
+#endif
     if (timer) CloseHandle(timer);
     return 0;
 }
