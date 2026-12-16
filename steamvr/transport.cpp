@@ -6857,7 +6857,12 @@ void Input() {
     {
         blood::Input in;
         in.time=interactionInput.time;in.session=interactionInput.session;in.epoch=interactionInput.epoch;
-        weaponblood::enabled.store(hudSettings.values[settings::WeaponBlood]>.5f,std::memory_order_relaxed);
+        const bool stainsOn=hudSettings.values[settings::WeaponBlood]>.5f;
+        if(weaponblood::enabled.exchange(stainsOn,std::memory_order_relaxed)&&!stainsOn){
+            wipeDust.Reset();wipeDustScene={};
+            weaponblood::rubSound.store(false,std::memory_order_relaxed);
+            rubStream.Stop();
+        }
         in.enabled=hudSettings.values[settings::BloodVisor]>.5f;
         // The character-selection campfire also renders a world, but has no player.
         in.world=inWorld&&inWorld()&&gamestate::LocalPlayer()&&!campfirePointer.load();
@@ -9291,7 +9296,7 @@ bool DirtyWeapon(){
        (!leather&&((!motionInput.active&&!bottle)||gamestate::MenuOpen())))return false;
     const auto gear=gamestate::MeleeEquipment();
     const auto session=gamestate::LocalPlayer();
-    return weaponblood::Dirty(session,weaponblood::Item(gear,0))||weaponblood::Dirty(session,weaponblood::OffItem(gear));
+    return weaponblood::Inspect(session,weaponblood::Item(gear,0))||weaponblood::Inspect(session,weaponblood::OffItem(gear));
 }
 void PaintBlades(ID3D12GraphicsCommandList* list,ID3D12Resource* src,unsigned eye){
     const auto& world=viewWorld[eye];const auto& depth=turnDepths[eye];
@@ -9322,14 +9327,15 @@ void PaintBlades(ID3D12GraphicsCommandList* list,ID3D12Resource* src,unsigned ey
         }
         if(interactionOutput.BottleMask()&(1u<<hand))continue;
         const uint32_t item=part.offhand?weaponblood::ShieldItem(gear):weaponblood::Item(gear,hand);
-        if(!weaponblood::Dirty(session,item))continue;
+        const auto appearance=weaponblood::Inspect(session,item);
+        if(!appearance)continue;
         const int other=hand^1;
         const auto palm=in.stage.World(in.hand[other].p);
         math::Vec point{};
-        const bool touching=motionInput.active&&!gamestate::MenuOpen()&&in.stage.known&&in.tracked[hand]&&in.tracked[other]&&!interactionOutput.Holding(other)&&
+        const bool touching=appearance.stained&&motionInput.active&&!gamestate::MenuOpen()&&in.stage.known&&in.tracked[hand]&&in.tracked[other]&&!interactionOutput.Holding(other)&&
             weaponblood::Contact(part,unit,palm,point);
         math::Vec stroke{0,0,0};
-        const auto amount=weaponblood::Sample(session,item,now,touching?&point:nullptr,&stroke,in.hand[hand].p,&in.hand[other].p);
+        const float amount=appearance.stained?weaponblood::Sample(session,item,now,touching?&point:nullptr,&stroke,in.hand[hand].p,&in.hand[other].p):0.f;
         if(math::Dot(stroke,stroke)>0){
             // A counted stroke: flakes and grime off where the wiping hand is, flung on along its way
             // (the weapon's axes to the room).
@@ -9339,12 +9345,15 @@ void PaintBlades(ID3D12GraphicsCommandList* list,ID3D12Resource* src,unsigned ey
             const auto roomWay=math::Rotate(math::Conjugate(in.stage.base),way);
             wipeDust.Burst(session,now,in.hand[other].p+roomWay*.045f,roomWay,amount+weaponblood::RubShare);
         }
-        if(!amount)continue;
+        if(!amount&&!appearance.wear)continue;
         weaponblood::Draw draw;draw.mesh=part.mesh;
         auto& k=draw.constants;
         k={projection[0],projection[5],-projection[8],-projection[9],
            float(desc.Width)*depth.scale[0]/float(target.Width),float(desc.Height)*depth.scale[1]/float(target.Height),
-           world.nearPlane*unit,gamestate::EtherealWeapon(item)?-amount:amount};
+           world.nearPlane*unit,amount};
+        k[20]=appearance.wear;
+        k[21]=gamestate::EtherealWeapon(item)?1.f:0.f;
+        k[24]=appearance.mix.x;k[25]=appearance.mix.y;k[26]=appearance.mix.z;
         for(int i=0;i<4;++i){
             const auto* row=part.world.data()+4*i;
             const auto p=math::Rotate(inv,(math::Vec{row[0],row[1],row[2]}-(i==3?world.at:math::Vec{}))*unit);
@@ -10042,7 +10051,8 @@ bool Copy(ID3D12Resource* src,Eye& e,reshade::api::command_queue* rq) {
     stainedWeaponVisible.store(blood,std::memory_order_relaxed);
     turnDepths[eye].ok=((keepDepth&&keepTurns)||IceArmorDepthWanted()||blood)&&KeepDepth(e.commands.Get(),int(eye));
     if(blood)PaintBlades(e.commands.Get(),src,eye);
-    wipeDust.Step(gamestate::LocalPlayer(),GetTickCount64(),wipeDustScene);
+    if(weaponblood::enabled.load(std::memory_order_relaxed))
+        wipeDust.Step(gamestate::LocalPlayer(),GetTickCount64(),wipeDustScene);
     turnKept[eye]=keepTurns&&KeepTurn(e.commands.Get(),src,int(eye),D3D12_RESOURCE_STATE_COPY_SOURCE);
     // and where the game's effects were in it (TurnDepth::keepEffects)
     if(keepDepth&&turnDepths[eye].ok)KeepEffects(e.commands.Get(),int(eye));else turnWarp.ForgetEffects(int(eye));

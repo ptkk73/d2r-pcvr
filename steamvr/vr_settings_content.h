@@ -312,7 +312,7 @@ inline constexpr ContentSection SectionTable[]={
     {View::Performance,"Image"},{View::Performance,"Draw distance"},
     {View::Frames,"Frame generation"},
     {View::Environment,"Sky and dungeons"},{View::Environment,"Glow"},
-    {View::Effects,"Armor"},{View::Effects,"Auras"},{View::Effects,"Shouts"},
+    {View::Effects,"Equipment"},{View::Effects,"Armor"},{View::Effects,"Auras"},{View::Effects,"Shouts"},
     {View::Diagnostics,"Graphics card"},
 };
 
@@ -477,7 +477,7 @@ inline constexpr Override Overrides[]={
      .format={.unit="m/s",.decimals=2}},
     {.id="gameplay.melee_thrust_speed",.page=View::Combat,.section="Melee",.kind=RowKind::Slider,.label="Stab speed to hit",
      .help="How fast a forward stab along the blade must move to strike. Pull back before you stab again.",
-     .format={.unit="m/s",.decimals=2}},
+     .format={.unit="m/s",.decimals=2},.beside=true,.besideLabel="Stab speed"},
     // Melee reach (Discord, 2026-11-08: hits "not registering because my body is desynchronized just slightly ...
     // needlessly tight"): [gameplay] melee_reach_cm pads each monster's body for weapon and fist contacts. 0 by default.
     {.id="gameplay.melee_reach_cm",.page=View::Combat,.section="Melee",.kind=RowKind::Slider,.label="Melee reach",
@@ -855,9 +855,6 @@ inline constexpr Override Overrides[]={
      .beside=true,.besideLabel="Felt"},
     {.id="hud.blood_visor",.page=View::Warnings,.section="Low life",.kind=RowKind::Toggle,.label="Blood on visor",
      .help="Blood splashes the edges of your view as life drops below 60%, 40% and 20%. Healing back up fades it."},
-    {.id="hud.weapon_blood",.page=View::Warnings,.section="Low life",.kind=RowKind::Toggle,.label="Blood on weapons",
-     .help="Melee hits stain your weapon and shield. Slide your other hand along to wipe the blood away.",
-     .beside=true,.besideLabel="Weapons"},
     {.id="hud.blood_wipe",.page=View::Warnings,.section="Low life",.kind=RowKind::Toggle,.label="Wipe blood by hand",
      .help="Wave a hand side to side in front of your face, trigger released, to wipe the blood away. It does not heal you."},
     // Warnings: Low mana
@@ -954,6 +951,8 @@ inline constexpr Override Overrides[]={
      .help="How much +Light Radius items and skills widen your light in dungeons. 100% is about the game's own amount; more is easier to see in VR.",
      .format={.unit="%"}},
     // Graphics > Effects. Unknown recipients and enemy auras remain visible.
+    {.id="hud.weapon_blood",.page=View::Effects,.section="Equipment",.kind=RowKind::Toggle,.label="Equipment blood and wear",
+     .help="Monster stains wash off by hand, in rain or beside wells. Durability below 75% shows scratches, below 45% chips and below 20% cracks. Repair to clear wear."},
     {.id="render.ice_armor_visual",.page=View::Effects,.section="Armor",.label="Ice Armor",.help="Choose your armor visuals. Protection stays active in every mode.",FRAMEVR_OPTIONS(IceArmorOptions)},
     {.id="render.cyclone_armor_visual",.page=View::Effects,.section="Armor",.label="Cyclone Armor",.help="Show original wind, replace it with white mist around your forearms, or hide it. Damage absorption is unchanged.",FRAMEVR_OPTIONS(CycloneArmorOptions)},
     {.id="render.psychic_ward_mode",.page=View::Effects,.section="Armor",.label="Psychic Ward",.help="Show the original ward, replace it with purple mist around both hands, or hide it. Protection is unchanged. Other units keep their effects.",FRAMEVR_OPTIONS(PsychicWardOptions)},
