@@ -369,7 +369,7 @@ inline constexpr std::array<Definition,Count> Definitions{{
     // The death screen's look (death_look.h), its two strengths: in the ini only, no row in VR Settings.
     {"Gray world", "How much color leaves the world when you die; the killer keeps its own", L"gameplay",L"death_drain_pct",70,0,100,10},
     {"Killer spotlight", "How much the world darkens round a pool of light on the killer when you die", L"gameplay",L"death_spotlight_pct",60,0,100,10},
-    {"Equipment blood and wear","Rub away blood to see wear from lost durability. Repairs clear wear.",L"hud",L"weapon_blood",1,0,1,1},
+    {"Weapon stains and wear","Rub away blood to see wear from lost durability. Repairs clear wear.",L"hud",L"weapon_blood",1,0,1,1},
 }};
 using Values=std::array<float,Count>;
 // The setting holding the skill on glyph shape i (glyph_recognizer.h order): the right hand's (0), or the left's (1).
