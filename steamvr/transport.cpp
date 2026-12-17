@@ -1059,7 +1059,7 @@ struct AtlasStaging {
 // One staged rectangle: where it lies in the upload buffer, and where it goes in the texture.
 struct AtlasCopy {D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};int x=0,y=0;};
 constexpr size_t AtlasMaxRects=8;   // changed tiles in more rectangles than this go up as the one round them all
-// queued: staged for the shared master (copies), its commands still to be recorded by FlushShared; fence follows then.
+// queued: staged for the shared master (copies), its commands still to be recorded by PublishAtlas; fence follows then.
 struct AtlasUpload {
     AtlasStaging staging;
     uint64_t fence=0;
@@ -1282,19 +1282,9 @@ struct RenderScope {
     }
     ~RenderScope(){owner=previous;}
 };
-template<class F> auto RenderWait(const char* operation,F call) {
-    auto* scope=RenderScope::owner;
-    if(!scope||!scope->state.owns_lock())return call();
+template<class F> auto TimedWait(const char* operation,F call) {
     const auto start=GetTickCount64();
-    struct Resume {
-        RenderScope& scope;
-        ~Resume(){scope.state.lock();}
-    };
-    auto result=[&]{
-        scope->state.unlock();
-        Resume resume{*scope};
-        return call();
-    }();
+    auto result=call();
     const auto elapsed=GetTickCount64()-start;
     if(elapsed>=250){
         char line[160];
@@ -1303,6 +1293,20 @@ template<class F> auto RenderWait(const char* operation,F call) {
     }
     return result;
 }
+template<class F> auto RenderWait(const char* operation,F call) {
+    auto* scope=RenderScope::owner;
+    if(!scope||!scope->state.owns_lock())return call();
+    struct Resume {
+        RenderScope& scope;
+        ~Resume(){scope.state.lock();}
+    };
+    return TimedWait(operation,[&]{
+        scope->state.unlock();
+        Resume resume{*scope};
+        return call();
+    });
+}
+
 std::atomic<bool> rightPickHeld{false};   // RightPickHeld
 std::atomic<bool> campfirePointer{false};std::atomic<float> campfirePointerM{4.f};   // SetCampfirePointer
 std::atomic<float> campfireMenuWidth{1.1f},campfireMenuDistance{1.0f},campfireMenuDrop{.9f};   // SetCampfireMenu
@@ -2167,19 +2171,24 @@ void FrameGenAsk(const framegen::Options& o,bool bothEyes,bool live=true) {
     char line[200];std::snprintf(line,sizeof line,"Frame generation: asked OFXR Bridge for %s%s",what.c_str(),saved?"":" (not saved to its ofxr_bridge.ini)");Say(line);
     frameGenReadAt=0;
 }
-// OFXR consumes control revisions in xrEndFrame. Publish the final choice
-// there so the next xrWaitFrame sees the new pacing policy. Never issue a
-// revision from an input callback or from the periodic status readout.
-void FrameGenCommit() {
+// OFXR applies revisions at xrEndFrame, but xrReleaseSwapchainImage already
+// checks the requested state to decide whether to capture each image. Keep
+// one request through both releases and EndFrame, including cached panels.
+bool refreshStaticCapture=false;
+void FrameGenCommit(bool bothEyes) {
     std::lock_guard lock(frameGenMutex);
     if(!frameGenRequest)return;
     const auto wanted=FrameGenWanted();
-    const bool bothEyes=StereoRendering()==0;
     if(!frameGenOptionsPending&&(!wanted.On()||bothEyes==frameGenRunAsked))return;
     frameGenOptionsPending=false;
     frameGenRead=false;
     frameGenHalving={};
     lateWait.Reset();
+    if(wanted.On()&&bothEyes&&!frameGenRunAsked) {
+        refreshStaticCapture=staticMaster&&sharedChain;
+        if(sharedChain)sharedDirty=true;
+        slotLastImage=UINT32_MAX; // bypass the unchanged fast path once, retain per-image stamps
+    }
     FrameGenAsk(wanted,bothEyes);
 }
 // The layer in the instance's chain: its control API, then the settings now.
@@ -2498,7 +2507,9 @@ AtlasChain* AtlasImages(XrSwapchain chain,int width,int height) {
 bool UploadAtlas(XrSwapchain& chain,DXGI_FORMAT eyeFormat,int atlasWidth,int atlasHeight,const std::vector<uint8_t>& pixels,bool dynamic=false,bool* pending=nullptr,
                  const atlasdirty::Change* change=nullptr) {
     // A tiny static atlas is independent of ReShade's effect compiler.
-    XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};ci.createFlags=dynamic?0:XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT;
+    XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    // Static OpenXR images cannot be acquired again after a bridge pause.
+    ci.createFlags=(dynamic||frameGenRequest)?0:XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT;
     ci.usageFlags=XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT|XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
     ci.format=eyeFormat;ci.width=atlasWidth;ci.height=atlasHeight;ci.sampleCount=ci.faceCount=ci.arraySize=ci.mipCount=1;
     if(pixels.size()!=size_t(atlasWidth)*size_t(atlasHeight)*4)return false;
@@ -2661,7 +2672,7 @@ bool MakeShared() {
     return true;
 }
 // A shared panel's picture for its region of the master: staged here (the copy into an upload buffer), and
-// put into the master and on to the swapchain at the frame's end, all on one command list (FlushShared), when
+// put into the master and on to the swapchain at the frame's end, all on one command list (PublishAtlas), when
 // `pending` is turned into ready. change and seen (a painter's picture, and the serial of its picture staged
 // last): only the tiles that changed are staged, and the same picture again is not staged at all - the master
 // is one texture, so it holds everything staged before.
@@ -2689,34 +2700,39 @@ bool UploadShared(panelatlas::Region region,const std::vector<uint8_t>& pixels,b
 // it missed while the swapchain handed out its other images (sharedLag), all of it the first time - and the
 // image released at once (after the copy, on the session's queue). It used to copy the whole master (16 MB)
 // for any picture, after a command list of its own for each.
-bool FlushShared() {
-    if(!sharedDirty)return true;
-    if(!sharedChain)return false;
+bool PublishAtlas(bool fixed) {
+    const auto chain=fixed?staticChain:sharedChain;
+    if(!chain||!sharedChain||!sharedCommands)return false;
+    auto* cached=fixed?AtlasImages(chain,panelatlas::StaticWidth,panelatlas::StaticHeight):nullptr;
+    if(fixed&&(!cached||!staticMaster))return false;
+    const auto& images=fixed?cached->images:sharedImages;
+    auto* master=fixed?staticMaster.Get():sharedMaster.Get();
     uint32_t index=0;XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    if(!Check(pAcquireSwapchainImage(sharedChain,&ai,&index),"acquire shared panel atlas")){sharedSeen={};return false;}
+    if(!Check(pAcquireSwapchainImage(chain,&ai,&index),"acquire panel atlas")){if(!fixed)sharedSeen={};return false;}
     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};wi.timeout=XR_INFINITE_DURATION;
     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    if(!Check(RenderWait("xrWaitSwapchainImage",[&]{return pWaitSwapchainImage(sharedChain,&wi);}),"wait shared panel atlas")||index>=sharedImages.size()||index>=sharedLag.Images()||
+    if(!Check(RenderWait("xrWaitSwapchainImage",[&]{return pWaitSwapchainImage(chain,&wi);}),"wait panel atlas")||index>=images.size()||(!fixed&&index>=sharedLag.Images())||
        !WaitGpuValue(sharedFence)||FAILED(sharedAllocator->Reset())||FAILED(sharedCommands->Reset(sharedAllocator.Get(),nullptr))) {
-        pReleaseSwapchainImage(sharedChain,&ri);sharedSeen={};return false;
+        pReleaseSwapchainImage(chain,&ri);if(!fixed)sharedSeen={};return false;
     }
-    auto* image=sharedImages[index].texture;
-    for(const auto& upload:atlasUploads)
+    auto* image=images[index].texture;
+    if(!fixed)for(const auto& upload:atlasUploads)
         if(upload.queued)RecordCopies(sharedCommands.Get(),sharedMaster.Get(),upload.staging.upload.Get(),upload.copies.data(),upload.count);
     D3D12_RESOURCE_BARRIER b[2]{};
     for(auto& x:b){x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;x.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;}
-    b[0].Transition.pResource=sharedMaster.Get();b[0].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;b[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+    b[0].Transition.pResource=master;b[0].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;b[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
     b[1].Transition.pResource=image;b[1].Transition.StateBefore=D3D12_RESOURCE_STATE_RENDER_TARGET;b[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
     sharedCommands->ResourceBarrier(2,b);
-    {
+    if(fixed)sharedCommands->CopyResource(image,master);
+    else {
         const auto& behind=sharedLag.Of(index);
         std::array<atlasdirty::Rect,16> rects{};
         const bool whole=behind.Full()||!behind.Sized(panelatlas::SharedWidth,panelatlas::SharedHeight);
         const size_t count=whole?0:behind.Rects(rects.data(),rects.size());
-        if(whole||count>rects.size())sharedCommands->CopyResource(image,sharedMaster.Get());
+        if(whole||count>rects.size())sharedCommands->CopyResource(image,master);
         else {
             D3D12_TEXTURE_COPY_LOCATION to{};to.pResource=image;to.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            D3D12_TEXTURE_COPY_LOCATION from{};from.pResource=sharedMaster.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_TEXTURE_COPY_LOCATION from{};from.pResource=master;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             for(size_t i=0;i<count;++i) {
                 const auto& r=rects[i];
                 const D3D12_BOX box{UINT(r.x),UINT(r.y),0,UINT(r.x+r.w),UINT(r.y+r.h),1};
@@ -2728,11 +2744,13 @@ bool FlushShared() {
     sharedCommands->ResourceBarrier(2,b);
     bool ok=Closed(sharedCommands.Get(),"close shared atlas copy list");
     if(ok){ID3D12CommandList* lists[]={sharedCommands.Get()};queue->ExecuteCommandLists(1,lists);ok=SignalCopy("signal shared atlas");}
-    if(ok) {
-        sharedFence=fenceValue;sharedLag.Done(index);
+    if(ok)sharedFence=fenceValue;
+    if(ok&&!fixed) {
+        sharedLag.Done(index);
         for(auto& upload:atlasUploads)if(upload.queued){upload.queued=false;upload.fence=fenceValue;}
     }
-    ok=Check(pReleaseSwapchainImage(sharedChain,&ri),"release shared panel atlas")&&ok;
+    ok=Check(pReleaseSwapchainImage(chain,&ri),"release panel atlas")&&ok;
+    if(fixed)return ok;
     if(ok)sharedDirty=false;
     // Not shown: its panels are hidden until each one's next picture, which then goes up whole (the staged ones stay queued).
     else sharedSeen={};
@@ -3400,6 +3418,7 @@ bool Initialize(reshade::api::command_queue* rq,reshade::api::swapchain* swap) {
     if(!Hr(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)),"create fence")) return false;
     fenceEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     if(!fenceEvent) return false;
+    refreshStaticCapture=false;
     if(!SetupStatic(eyeFormat))return false;
     atlasFormat=eyeFormat;atlasBgra.store(Bgra(eyeFormat));
     atlasSrgb.store(eyeFormat==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB||eyeFormat==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
@@ -9140,6 +9159,9 @@ bool Begin(bool pair=false) {
     if(!session||frame) return frame;
     ++frameSerial;
     Events();if(!running)return false;
+    // BeginPair latched keepTurns before Input can change the setting.
+    // It also covers the initial two-eye seed frame in By turns.
+    FrameGenCommit(pair?!keepTurns:StereoRendering()==0);
     timing={};const double waitStart=Milliseconds();
     // The late wait (late_wait.h): the head and hands for the time this frame's wait should give; the wait
     // itself comes with SettleFrame. Else, and always with the key off, the wait first.
@@ -11747,8 +11769,9 @@ void EndPair() {
             }
         }
     }
+    if(refreshStaticCapture&&PublishAtlas(true))refreshStaticCapture=false;
     if(sharedDirty) {
-        const bool flushed=FlushShared();
+        const bool flushed=PublishAtlas(false);
         if(runePending){runePending=false;runeReady=flushed;}
         for(auto* p:{&interactionAtlasPending,&companionAtlasPending,&allyAtlasPending})if(*p) {
             *p=false;
@@ -12569,7 +12592,6 @@ void EndPair() {
         }
     }
     ei.layerCount=count;ei.layers=count?layers.data():nullptr;
-    FrameGenCommit();
     double returned=0;
     const double start=Milliseconds();
     const auto submitted=RenderWait("xrEndFrame",[&]{
