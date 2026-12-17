@@ -8631,7 +8631,7 @@ void Input() {
         if(!allyCurrent.Current(interactionInput.session,now))allyCurrent={};
         wristAllyCount=allyCurrent.count;
         if(allyCurrent.count<allyhealth::Capacity&&InspectSummon()) {
-            const auto pet=targetlock::PointedPet(interactionInput.session,now,handOutput.slot>=0?handOutput.hand:-1);
+            const auto pet=targetlock::PointedPet(interactionInput.session,now,handOutput.slot>=0?handOutput.hand:-1,AimRulesSkill()==381);
             if(pet.bar.id) {
                 allyCurrent.session=interactionInput.session;
                 allyCurrent.at=now;
@@ -12827,6 +12827,13 @@ bool InspectSummon() {
     if(!NativeAimOwnership())return true;
     const int skill=AimRulesSkill();
     return skill==3||skill==381; // Unsummon and Consume only
+}
+bool CorpseSkillBound() {
+    std::lock_guard lock(mutex);
+    if(!interaction::Fresh(interactionInput.snapshot,gamestate::LocalPlayer(),GetTickCount64()))return false;
+    for(const auto& skill:interactionInput.snapshot.skills)
+        if(skill.known&&aimrules::TargetsCorpse(skill.id))return true;
+    return false;
 }
 int NativeCastSkill() {
     std::lock_guard lock(mutex);

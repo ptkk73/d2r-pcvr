@@ -1778,7 +1778,35 @@ int HostilesAround(Hostile* out,int max,float range,float centerX,float centerY,
     for(int i=0;i<n;++i)out[i].clear=reinterpret_cast<int(*)(uintptr_t,uintptr_t,int)>(d2rsig::Addr(LineRva))(viewerUnit,units[i],0x804)==0;
     return n;
 }
-void PickPets(const std::array<targetlock::PetRay,2>& rays,std::array<targetlock::PetPick,2>& picks) {
+targetlock::CorpsePick PickCorpse(const targetlock::PetRay& ray) {
+    uintptr_t game=0,self=0,buckets[128]{};
+    if(!(ray.scale>0&&ray.direction.y<-.04f)||!LocalServer(game,self)||!Read(game+0x4c6*8,buckets))return {};
+    targetlock::CorpsePick pick{};
+    float best=1.f;
+    unsigned visited=0;
+    for(uintptr_t unit:buckets) {
+        for(unsigned chain=0;unit&&chain<256&&visited++<4096;++chain) {
+            framevr::servertarget::MonsterNode node{};
+            const auto body=unit;
+            if(!Read(body,node))break;
+            unit=node.next;
+            Vec p{};
+            if(node.type!=1||node.mode!=12||!node.id||!PathPosition(node.path,p))continue;
+            const auto delta=(framevr::coordinates::RenderGround(p,ray.floor)-ray.origin)*(1.f/ray.scale);
+            const auto d=ray.direction;
+            const float t=delta.x*d.x+delta.y*d.y+delta.z*d.z;
+            if(!(t>0&&t<20))continue;
+            const auto miss=delta-d*t;
+            const float score=std::sqrt(miss.x*miss.x+miss.y*miss.y+miss.z*miss.z)/(.32f+.025f*t);
+            if(!(score<best)||(MonsterDataFlags(node.data)&(kMonNpc|kMonInTown)))continue;
+            if(reinterpret_cast<int(*)(uintptr_t,uintptr_t,int)>(d2rsig::Addr(LineRva))(self,body,0x804))continue;
+            best=score;
+            pick={node.id,p.x*.5f,p.z*.5f};
+        }
+    }
+    return pick;
+}
+void PickPets(const std::array<targetlock::PetRay,2>& rays,std::array<targetlock::PetPick,2>& picks,std::array<targetlock::PetPick,2>& demons) {
     namespace pets=framevr::companions;
     uintptr_t game=0,self=0;
     if(!LocalServer(game,self))return;
@@ -1805,13 +1833,16 @@ void PickPets(const std::array<targetlock::PetRay,2>& rays,std::array<targetlock
             const float miss=std::hypot(delta.x-along*d.x,delta.z-along*d.z);
             const float radius=.32f+.045f*along;
             const float score=std::hypot(miss,y-std::clamp(y,.15f,1.9f))/radius+.004f*along;
-            if(!(score<1&&score<picks[h].score))continue;
+            const bool demon=pet.petType==20||pet.petType==21;
+            if(!(score<1&&(score<picks[h].score||(demon&&score<demons[h].score))))continue;
             if(reinterpret_cast<int(*)(uintptr_t,uintptr_t,int)>(d2rsig::Addr(LineRva))(self,unit,0x804))continue;
             framevr::allyhealth::Entry bar{};
             bar.id=pet.unitId;bar.positionKnown=bar.gridPosition=true;bar.world=p*.5f;
             bar.health=unitstats::GetStat(unit,6,0)/256.f;bar.maxHealth=unitstats::GetStat(unit,7,0)/256.f;
             std::snprintf(bar.name.data(),bar.name.size(),"%s",pets::PetName(pet.petType));
-            if(bar.Valid()&&bar.health>0)picks[h]={bar,pet.petType==20||pet.petType==21,score,h};
+            if(!bar.Valid()||bar.health<=0)continue;
+            if(score<picks[h].score)picks[h]={bar,demon,score,h};
+            if(demon&&score<demons[h].score)demons[h]={bar,true,score,h};
         }
     }
 }

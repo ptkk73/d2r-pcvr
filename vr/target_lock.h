@@ -10,8 +10,10 @@ namespace targetlock {
 // Kept separate from Snapshot so attack, projectile and tactical locks never see pets.
 struct PetRay {framevr::math::Vec origin{},direction{};float floor=0,scale=0;};
 struct PetPick {framevr::allyhealth::Entry bar{};bool demon=false;float score=100;int hand=-1;};
-void AimPets(uint64_t session,const std::array<PetRay,2>& rays);
-PetPick PointedPet(uint64_t session,uint64_t now,int hand=-1);
+struct CorpsePick {uint32_t id=0;float x=0,y=0;};
+CorpsePick PointedCorpse(uint64_t session,uint64_t now);
+void AimPets(uint64_t session,const std::array<PetRay,2>& rays,PetRay corpseRay={});
+PetPick PointedPet(uint64_t session,uint64_t now,int hand=-1,bool demonsOnly=false);
 struct Snapshot {
     framevr::targetcone::Target targets[framevr::targetcone::MaxTargets];
     int count=0;
