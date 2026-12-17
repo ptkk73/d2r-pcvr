@@ -5014,11 +5014,20 @@ int ShownTargets(Shown out[2]) {
     };
     const bool both = AimOn(framevr::settings::AimHighlights);
     const int dominant = OutlineDominant();
+    // Display only. Never put a friendly ID in g_pick, g_held or the
+    // hostile snapshot used by spell, melee, bow and tactical targeting.
+    const auto pet=framevr::InspectSummon()?targetlock::PointedPet(gamestate::LocalPlayer(),now,framevr::CastButtonHand()):targetlock::PetPick{};
     int n = 0;
     uint32_t first = 0;
     for (int k = 0; k < 2; ++k) {
         const int h = k == 0 ? dominant : 1 - dominant;
         if (!both && h != dominant) continue;
+        if(pet.bar.id&&pet.hand==h) {
+            const auto& p=pet.bar.world;
+            out[n++]={p.x,p.z,std::hypot(p.x-s.heroX,p.z-s.heroY),h,pet.bar.id};
+            first=pet.bar.id;
+            continue;
+        }
         const uint32_t id = idOf(h);
         if (id && id != first && fill(id, h, out[n])) { first = id; ++n; }
     }
@@ -5108,6 +5117,9 @@ bool RulesAimCast() {
 #endif
 // Kept only while something uses a target: the outline or a spell lock.
 namespace mobaim {
+bool PetAim() {
+    return g_enabled.load()&&g_inWorld.load()&&!gamestate::MenuOpen();
+}
 bool Wanted() {
     const bool tacticalActive = companionai::IsTacticalCommandsEnabled();
     return g_enabled.load() && g_inWorld.load() &&
@@ -5117,9 +5129,12 @@ bool Wanted() {
 }
 void Tick() {
     const bool wanted = Wanted();
+    // Keep the pick through button-down while the game resolves the skill.
+    // Only the display and the two pet-specific skill queries consume it.
+    const bool pets=PetAim();
     // an aimed throw's sigil takes the monster under it (toss.h): the list is kept fresh while the trap is in hand
     if (framevr::TossAiming()) targetlock::Pump(true);
-    else targetlock::Pump(wanted || framevr::TCrossWantsTargets());   // the outline and locks stay on Wanted()
+    else targetlock::Pump(wanted || pets || framevr::TCrossWantsTargets());
     static bool toldLegacy = false;   // once a session: the old single outline color still serves a hand
     if (!toldLegacy && vrsettings::LegacyHighlightUsed()) {
         toldLegacy = true;
@@ -5149,10 +5164,20 @@ void Tick() {
     // (not for the tactical commands alone); none out of the world or with a menu open.
     eyegaze::Tick(TargetHighlightOn() || framevr::aimrules::Any(aimtargets::Options()),
                   !g_enabled.load() || !g_inWorld.load() || gamestate::MenuOpen());
-    if (resting) { aimtargets::Reset(); return; }
+    if (resting&&!pets) { targetlock::AimPets(0,{});aimtargets::Reset(); return; }
     const auto s = targetlock::Get();
     const bool fresh = wanted && !gamestate::MenuOpen() && s.at && GetTickCount64() - s.at <= 500;
     aimtargets::Tick(fresh ? &s : nullptr);
+    std::array<targetlock::PetRay,2> rays{};
+    if(pets&&g_eyeOk.load()) {
+        AcquireSRWLockShared(&g_skyLock);const float floor=g_skyView[0].hero[1];ReleaseSRWLockShared(&g_skyLock);
+        for(int h=0;h<2;++h) {
+            float o[3],d[3];
+            if(aimtargets::Pointing(h)&&HandRay(o,d,false,h))
+                rays[h]={{o[0],o[1],o[2]},{d[0],d[1],d[2]},floor,std::max(1.f,ScaleHeight())/UserEyeHeightM()};
+        }
+    }
+    targetlock::AimPets(pets?gamestate::LocalPlayer():0,rays);
     // A Fist of the Heavens call (motions_paladin.h): the monster nearest the
     // weapon arm's line, in the same cone and reach as the hands' picks, is
     // handed to the game's target query for the skill (RulesUnit). None: no
@@ -5270,6 +5295,12 @@ bool PointSpellAim(float playerX,float playerY,float& targetX,float& targetY) {
 // own target query, which HookSpellControllerTarget and HookSpellHoverTarget
 // answer with this monster for this skill.
 uintptr_t RulesUnit(int skill) {
+    if((skill==3||skill==381)&&mobaim::PetAim()) { // Unsummon / Consume
+        const auto pick=targetlock::PointedPet(gamestate::LocalPlayer(),GetTickCount64(),framevr::CastButtonHand());
+        // Never substitute a nearby monster for a despawned pet.
+        if(pick.bar.id&&(skill==3||pick.demon))return worldobj::ClientMonster(pick.bar.id);
+        return 0;
+    }
     if(skill!=g_unitSkill.load()||!framevr::aimrules::HandOffLive(skill,g_unitAt.load(),GetTickCount64()))return 0;
     const uintptr_t unit=worldobj::ClientMonster(g_unitId.load(),g_unitX.load(),g_unitY.load());
     static ULONGLONG told=0;
@@ -5436,6 +5467,7 @@ bool TeleportGripAim(int skill,float px,float py,framevr::spellaim::Cast& cast){
 bool NativeSpellAim(float playerX,float playerY,framevr::spellaim::Cast& cast) {
     g_note={};whirlonvr::g_aimed={};
     const auto c=aimtargets::Now();
+    if(c.skill==3||c.skill==381)return false; // keep the unit selected by RulesUnit
     if(c.skill==132||c.skill==143) {   // Leap, Leap Attack: the view glides through the take-off; the room's follow holds
         leapglide::g_cast.store(GetTickCount64());
         framevr::HeroCarried(kCarriedTakeOffMs);
@@ -5617,7 +5649,8 @@ uintptr_t HookSpellHoverTarget(int player) {
     }
     if(g_spellCast.directed&&uintptr_t(_ReturnAddress())==d2rsig::Addr(spellaimabi::HoverCallRva+5))return 0;
     // Only just after a hand-off: no transport lock on every hover query (#159 review).
-    if(g_unitSkill.load()>=0&&GetTickCount64()-g_unitAt.load()<=500)
+    if((mobaim::PetAim()&&targetlock::PointedPet(gamestate::LocalPlayer(),GetTickCount64()).bar.id)||
+       (g_unitSkill.load()>=0&&GetTickCount64()-g_unitAt.load()<=500))
         if(const uintptr_t unit=RulesUnit(framevr::NativeCastSkill()))return unit;
     return OrigSpellHoverTarget(player);
 }
