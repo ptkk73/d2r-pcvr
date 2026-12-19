@@ -588,8 +588,8 @@ std::atomic<bool> fireOn{false};std::atomic<float> fireAmbient{.5f},fireBurstGai
 // The interaction palette, the companions' card and the allies' bars: regions of the shared atlas
 // (panelatlas::Interaction, Companions, Allies), no swapchains of their own (2026-12-02).
 bool allyAtlasPending=false,allyPaintValid=false;
-uint64_t allyPaintRequest=0,allyPaintAt=0;
-allyhealth::List allyPainted{},allyRequested{},allyCurrent{};
+uint64_t allyPaintRequest=0,allyPaintAt=0,allyMatchAt=0;
+allyhealth::List allyPainted{},allyCurrent{};
 struct AllyPainted {allyhealth::List source;std::vector<uint8_t> pixels;};
 LatestWorker<allyhealth::List,AllyPainted> allyPainter([](const allyhealth::List& list){
     AllyPainted result;result.source=list;if(!allyhealth::Paint(list,result.pixels))result.pixels.clear();return result;
@@ -2671,7 +2671,7 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
     for(uint32_t i=0;i<count;++i) {
         const int p=placeOf[i];if(p<0)continue;
         submitted=std::max(submitted,p+1);
-        if(CanCopy(kinds[i],p)) {
+        if(CanCopy(kinds[i],p,sizes[i])) {
             auto q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
             const auto r=q.subImage.imageRect;const Cell cell=CellOf(p);const Fit fit=Centre(cell,r.extent.width,r.extent.height);
             // Only blood currently supplies a content revision here. Other panels
@@ -2710,6 +2710,10 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         // class caption) goes idle. Never reuse a released UI/map handle.
         if(uint32_t(p)<placesKeptCount&&placesKept[p].standIn){
             q.subImage.swapchain=placesKept[p].chain;q.subImage.imageRect=placesKept[p].rect;
+        }
+        else if(p>0&&uiEye.chain&&uint32_t(p)<placesKeptCount&&placesKept[p].chain==uiEye.chain&&
+                previous[p].w>0&&previous[p].h>0&&uint32_t(previous[p].w)<=uiWidth&&uint32_t(previous[p].h)<=uiHeight){
+            q.subImage.swapchain=uiEye.chain;q.subImage.imageRect={{0,0},{previous[p].w,previous[p].h}};
         }
         else if(p>0&&previous[p].w>0&&previous[p].h>0&&
                 previous[p].w<=ImageWidth&&previous[p].h<=ImageHeight){
@@ -6448,6 +6452,28 @@ void Input() {
     }
     StepDroppedBottles();
     StepBodies();
+    // Service the throttled ally repaint before continuous visor updates
+    // can consume every staging slot. Keep the existing upload limit.
+    {
+        const auto now=GetTickCount64();
+        const int mode=int(vrsettings::Read().values[settings::AllyHealthBars]);
+        allyCurrent=mode?allyhealthstate::Current(interactionInput.session,now):allyhealth::List{};
+        if(allyCurrent.Current(interactionInput.session,now)&&allyCurrent.count) {
+            AllyPainted painted;
+            if(allyPaintRequest&&!allyAtlasPending&&atlasUploads.size()<2&&allyPainter.Take(allyPaintRequest,painted)) {
+                allyPaintRequest=0;
+                if(painted.source.SameRows(allyCurrent)&&painted.source.Current(interactionInput.session,now)&&
+                   !painted.pixels.empty()&&(!allyPaintValid||!allyPainted.SameImage(allyCurrent))&&
+                   UploadShared(panelatlas::Allies,painted.pixels,&allyAtlasPending)){
+                    allyPaintValid=true;allyPainted=painted.source;allyMatchAt=painted.source.at;
+                }
+            }
+            if(allyPaintValid&&allyPainted.SameImage(allyCurrent))allyMatchAt=now;
+            else if(!allyPaintRequest&&(now>=allyPaintAt||!allyPainted.SameRows(allyCurrent))) {
+                allyPaintRequest=allyPainter.Submit(allyCurrent);allyPaintAt=now+100;
+            }
+        } else {allyPaintValid=false;allyPaintRequest=0;}
+    }
     // Quest / level-up notices: queue a card per message, paint the current one.
     {
         const auto now=GetTickCount64();
@@ -8133,24 +8159,6 @@ void Input() {
                 [&](int skill){return std::find(reach.begin(),reach.begin()+n,skill)!=reach.begin()+n;});
             interactionOutput.cooldowns=cooldownTracker.Shown(now);
         } else {cooldownTracker.Reset();interactionOutput.cooldowns={};}
-    }
-    {
-        const auto now=GetTickCount64();
-        const int mode=int(vrsettings::Read().values[settings::AllyHealthBars]);
-        allyCurrent=mode?allyhealthstate::Current(interactionInput.session,now):allyhealth::List{};
-        if(allyCurrent.Current(interactionInput.session,now)&&allyCurrent.count) {
-            AllyPainted painted;
-            if(allyPaintRequest&&!allyAtlasPending&&atlasUploads.size()<2&&allyPainter.Take(allyPaintRequest,painted)) {
-                allyPaintRequest=0;
-                if(painted.source.SameImage(allyCurrent)&&!painted.pixels.empty()) {
-                    allyPaintValid=UploadShared(panelatlas::Allies,painted.pixels,&allyAtlasPending);
-                    if(allyPaintValid)allyPainted=painted.source;
-                }
-            }
-            if(now>=allyPaintAt&&!allyPaintRequest&&(!allyPaintValid||!allyPainted.SameImage(allyCurrent))) {
-                allyRequested=allyCurrent;allyPaintRequest=allyPainter.Submit(allyCurrent);allyPaintAt=now+100;
-            }
-        } else {allyPaintValid=false;allyPaintRequest=0;}
     }
     if(interactionInput.active||leatherHudVitals) {   // the HUD held with the menu repaints its vitals too
         const bool snapshotFresh=interaction::Fresh(interactionInput.snapshot,interactionInput.session,interactionInput.at);
@@ -11070,7 +11078,9 @@ void EndPair() {
     XrCompositionLayerQuad companionRow{XR_TYPE_COMPOSITION_LAYER_QUAD},allyWrist{XR_TYPE_COMPOSITION_LAYER_QUAD};
     std::array<XrCompositionLayerQuad,allyhealth::Capacity> allyOverhead{};
     const int allyMode=int(vrsettings::Read().values[settings::AllyHealthBars]);
-    const bool alliesReady=sharedChain&&allyPaintValid&&allyCurrent.Current(interactionInput.session,GetTickCount64())&&allyCurrent.SameImage(allyPainted);
+    const auto allyFrameAt=GetTickCount64();
+    const bool alliesReady=sharedChain&&allyPaintValid&&allyCurrent.Current(interactionInput.session,allyFrameAt)&&
+        allyCurrent.SameRows(allyPainted)&&allyFrameAt-allyMatchAt<=1000;
     if(interactionVisible) {
         for(int h=0;h<2;++h)if(!potionModels.Ready()&&interactionOutput.Holding(h)) {
             auto pose=motionInput.hand[h];pose.q=potions::HeldRotation(pose.q);
@@ -12563,7 +12573,7 @@ void Shutdown(bool preserveResolution) {
     slotImages.clear();slotContents.clear();slotLastImage=UINT32_MAX;slotClear.Reset();slotCommands.Reset();slotAllocator.Reset();slotFence=0;slotsFailed=false;slotUiRect={};slotHideRect={};slotUiChain=slotMapChain=XR_NULL_HANDLE;
     atlasUploads.clear();atlasStagingFree.clear();atlasChains.clear();interactionPaintKey=~0ull;interactionPrefetchSession=0;interactionPrefetchRevision=~0u;interactions.Reset();interactionstate::Cancel();
     interactionPaintRequest=0;interactionRequestedKey=~0ull;interactionPaintValid=false;interactionPaintContext={};interactionRequestedContext={};interactionPaintAt=0;
-    allyAtlasPending=allyPaintValid=false;allyPaintRequest=allyPaintAt=0;allyPainted={};allyRequested={};
+    allyAtlasPending=allyPaintValid=false;allyPaintRequest=allyPaintAt=allyMatchAt=0;allyPainted={};allyCurrent={};
     companionAtlasPending=companionPaintValid=false;companionPaintContext={};
     compassChain=XR_NULL_HANDLE;wristHeading.Reset();compassFrame=compassAtlasReady=false;   // staticChain, below
     gameplayChain=XR_NULL_HANDLE;

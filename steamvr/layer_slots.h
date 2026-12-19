@@ -21,7 +21,7 @@ namespace framevr::layerslots {
 // Drawing order: each over the ones before it. Hide: the leather hide under the tabbed menu, at its own place straight
 // from the static atlas at its own size - copied into a cell and grown by the margin it fought with the menu a hair
 // in front of it (owner 2026-12-03: gone with the steady places off, back with them on).
-enum class Kind : uint8_t {Eye,D,Panel,Hide,Ui,Map,C,B,A,None};
+enum class Kind : uint8_t {Eye,D,Panel,Hide,Ui,Map,C,B,Bar,Footer,Input,Row,A,None};
 struct Size {int w=0,h=0;};
 struct Cell {int x=0,y=0,w=0,h=0;};
 // A known, unchanged atlas picture can stay in an acquired swapchain image.
@@ -40,7 +40,11 @@ constexpr Size ClassSize(Kind k){
     switch(k){
         case Kind::A:return {128,128};
         case Kind::B:return {512,256};
-        case Kind::Panel:return {1016,1024};
+        case Kind::Panel:return {768,864};
+        case Kind::Row:return {512,120};
+        case Kind::Bar:return {512,128};
+        case Kind::Footer:return {768,96};
+        case Kind::Input:return {768,64};
         case Kind::C:return {512,512};
         case Kind::D:return {1280,1024};
         case Kind::Map:return {512,512};
@@ -49,15 +53,15 @@ constexpr Size ClassSize(Kind k){
 }
 // Drawing order: the kinds' ranks (smaller pictures over bigger ones).
 constexpr int Rank(Kind k){return int(k);}
-constexpr bool Copied(Kind k){return k==Kind::A||k==Kind::B||k==Kind::C||k==Kind::D||k==Kind::Panel;}
+constexpr bool Copied(Kind k){return k==Kind::D||k==Kind::Panel||(k>=Kind::C&&k<=Kind::A);}
 // The places after the eyes' (place 0), in order. 1 + 15 = 16, SteamVR's layer limit.
 constexpr std::array<Kind,15> Places{Kind::D,Kind::Panel,Kind::Hide,Kind::Ui,Kind::Map,Kind::Map,Kind::C,Kind::C,
-                                     Kind::B,Kind::B,Kind::B,Kind::A,Kind::A,Kind::A,Kind::A};
+                                     Kind::B,Kind::B,Kind::B,Kind::Bar,Kind::Footer,Kind::Input,Kind::Row};
 constexpr int PlaceCount=1+int(Places.size());
 constexpr Kind PlaceKind(int place){return place<=0?Kind::Eye:place<PlaceCount?Places[size_t(place-1)]:Kind::None;}
 // The smallest copy class a w x h picture fits; None if it fits none (it then keeps its own place).
 constexpr Kind ClassFor(int w,int h){
-    for(Kind k:{Kind::A,Kind::B,Kind::C,Kind::Panel,Kind::D})if(w>0&&h>0&&w<=ClassSize(k).w&&h<=ClassSize(k).h)return k;
+    for(Kind k:{Kind::A,Kind::Row,Kind::Bar,Kind::Input,Kind::Footer,Kind::B,Kind::C,Kind::Panel,Kind::D})if(w>0&&h>0&&w<=ClassSize(k).w&&h<=ClassSize(k).h)return k;
     return Kind::None;
 }
 // Keep the original swapchain and clear texture sizes. The lower half has
@@ -66,17 +70,20 @@ constexpr int Gap=2;
 constexpr int ImageWidth=2048,ImageHeight=2056;
 constexpr Cell CellOf(int place){
     if(place==1)return {0,0,1280,1024};
-    if(place==2)return {0,1032,1016,1024};
+    if(place==2)return {0,1026,768,864};
     // Native maps and C copies have identical compositor extents.
     if(place==5||place==6)return {1288,(place-5)*(512+Gap),512,512};
-    if(place==7||place==8)return {1018,1030+(place-7)*(512+Gap),512,512};
+    if(place==7||place==8)return {770,1030+(place-7)*(512+Gap),512,512};
     if(place>=9&&place<=11)return {1536,1030+(place-9)*(256+Gap),512,256};
-    if(place>=12&&place<PlaceCount)return {1808,(place-12)*(128+Gap),128,128};
+    if(place==12)return {1536,1804,512,128};
+    if(place==13)return {0,1892,768,96};
+    if(place==14)return {0,1990,768,64};
+    if(place==15)return {1536,1934,512,120};
     return {};
 }
-constexpr bool CanCopy(Kind source,int place){
+constexpr bool CanCopy(Kind source,int place,Size actual={}){
     const auto cell=CellOf(place);
-    const auto size=ClassSize(source);
+    const auto size=actual.w>0&&actual.h>0?actual:ClassSize(source);
     return Copied(source)&&cell.w>=size.w&&cell.h>=size.h;
 }
 // A picture of w x h centred in its cell: where it goes, and how much bigger its quad is.
@@ -95,47 +102,75 @@ inline int Assign(const Kind* kinds,int n,int capacity,int* placeOf,int optional
     std::array<bool,Max> taken{};
     for(int i=0;i<n;++i)placeOf[i]=-1;
     auto put=[&](int i,int p){taken[p]=true;placeOf[i]=p;};
+    auto fits=[&](int i,int p){return CanCopy(kinds[i],p,sizes?sizes[i]:Size{});};
     auto same=[&](int i,int p){
         return previous&&sizes&&sizes[i].w>0&&sizes[i].w==previous[p].w&&sizes[i].h==previous[p].h;
     };
-    for(int i=0;i<required;++i){
-        const Kind k=kinds[i];
-        if(Copied(k)||k==Kind::None)continue;
-        if(k==Kind::Map&&previous){
-            // Preserve a cached caption extent while another map place is free.
-            for(int p=5;p<fixed&&PlaceKind(p)==Kind::Map;++p)
-                if(!taken[p]&&(!previous[p].w||same(i,p))){put(i,p);break;}
-            if(placeOf[i]>=0)continue;
+    // Retain distinct native crops across board/caption/menu transitions.
+    // The four 512-square slots can all take maps. Use unchanged squares
+    // first so returning to the wrist doesn't evict a cached native crop.
+    int afterBoard=4;
+    for(Kind native:{Kind::Eye,Kind::Hide,Kind::Ui,Kind::Map}){
+        for(int i=0;i<required;++i)if(kinds[i]==native){
+            int best=-1,score=100;
+            for(int p=0;p<fixed;++p){
+                if(taken[p])continue;
+                const Kind slot=PlaceKind(p);
+                if(native==Kind::Ui){
+                    if(p<afterBoard||p>8)continue;
+                }else if(native==Kind::Map){
+                    if(slot!=Kind::Map&&slot!=Kind::C)continue;
+                }else if(slot!=native)continue;
+                const bool square=previous&&previous[p].w==512&&previous[p].h==512;
+                const bool initialUi=p==4&&previous&&previous[p].w==1280&&previous[p].h==1024;
+                const int cost=same(i,p)?0:(!previous||!previous[p].w||initialUi||square)?1:2;
+                if(cost<score){score=cost;best=p;}
+            }
+            if(best>=0){put(i,best);if(native==Kind::Ui)afterBoard=best+1;}
         }
-        for(int p=0;p<fixed;++p)if(!taken[p]&&PlaceKind(p)==k){put(i,p);break;}
-    }
-    // A second native crop is the class caption. Keep it above the board.
-    for(int i=0;i<required;++i)if(kinds[i]==Kind::Ui&&placeOf[i]<0){
-        for(int p=5;p<fixed;++p)if(!taken[p]){put(i,p);break;}
     }
     for(int pass=0;pass<2;++pass){
         const int begin=pass?required:0,end=pass?n:required;
-        for(Kind k:{Kind::D,Kind::Panel,Kind::C,Kind::B,Kind::A}){
-            for(int i=begin;i<end;++i)if(kinds[i]==k){
-                int best=-1,score=100;
-                for(int p=1;p<fixed;++p){
-                    if(taken[p]||!CanCopy(k,p))continue;
-                    const auto cell=CellOf(p);
-                    // Avoid reclaiming a borrowed place if an equivalent one is steady.
-                    const int changed=previous&&previous[p].w&&
-                        (previous[p].w!=cell.w||previous[p].h!=cell.h);
-                    if(pass&&changed)continue;
-                    const int cost=Rank(k)-Rank(PlaceKind(p))+16*changed;
-                    if(cost<score){score=cost;best=p;}
+        // A narrow crop can fit more cells than its class suggests. Find an
+        // augmenting path before changing any extent, e.g. move a compass
+        // into a short strip so the taller vitals can use the compass cell.
+        auto match=[&](auto&& self,int i,bool allowResize,unsigned& seen)->bool{
+            for(int occupied=0;occupied<2;++occupied){
+                for(;;){
+                    int best=-1,score=1000;
+                    for(int p=1;p<fixed;++p){
+                        if((seen&(1u<<p))||taken[p]!=bool(occupied)||!fits(i,p))continue;
+                        const auto cell=CellOf(p);
+                        const bool changed=previous&&previous[p].w&&
+                            (previous[p].w!=cell.w||previous[p].h!=cell.h);
+                        if(changed&&!allowResize)continue;
+                        const int cost=128*changed+(kinds[i]==PlaceKind(p)?0:1+cell.w*cell.h/16384);
+                        if(cost<score){score=cost;best=p;}
+                    }
+                    if(best<0)break;
+                    seen|=1u<<best;
+                    if(!occupied){put(i,best);return true;}
+                    // Never move a native layer, a direct spill, or a required
+                    // picture to make room for an optional glow.
+                    for(int j=begin;j<end;++j)if(placeOf[j]==best&&fits(j,best)){
+                        if(self(self,j,allowResize,seen)){put(i,best);return true;}
+                        break;
+                    }
                 }
-                if(best>=0)put(i,best);
             }
-        }
-        // Borrowing earlier cells must not reverse the painter order of
-        // peers (e.g. keyboard over chat). Their cells are interchangeable.
+            return false;
+        };
+        for(int resize=0;resize<=(pass?0:1);++resize)
+            for(Kind k:{Kind::D,Kind::Panel,Kind::C,Kind::Footer,Kind::Input,Kind::B,Kind::Bar,Kind::Row,Kind::A})
+                for(int i=begin;i<end;++i)if(kinds[i]==k&&placeOf[i]<0){
+                    unsigned seen=0;
+                    match(match,i,resize!=0,seen);
+                }
+        // Keep peer draw order only where each actual crop fits the other cell.
         for(int i=begin;i<end;++i)if(Copied(kinds[i])&&placeOf[i]>=0)
             for(int j=i+1;j<end;++j)
-                if(kinds[i]==kinds[j]&&placeOf[j]>=0&&placeOf[j]<placeOf[i]){
+                if(kinds[i]==kinds[j]&&placeOf[j]>=0&&placeOf[j]<placeOf[i]&&
+                   fits(i,placeOf[j])&&fits(j,placeOf[i])){
                     const int p=placeOf[i];placeOf[i]=placeOf[j];placeOf[j]=p;
                 }
         // Never evict a steady place for an optional hit glow. Required

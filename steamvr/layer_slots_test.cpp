@@ -8,7 +8,7 @@ int main() {
     // Sixteen places, SteamVR's limit: the eyes, the largest class, the native menus over it (the hide under
     // the tabbed menu), then the other classes biggest first.
     static_assert(PlaceCount==16&&ImageWidth==2048&&ImageHeight==2056);
-    assert(PlaceKind(0)==Kind::Eye&&PlaceKind(1)==Kind::D&&PlaceKind(3)==Kind::Hide&&PlaceKind(4)==Kind::Ui&&PlaceKind(15)==Kind::A&&PlaceKind(16)==Kind::None);
+    assert(PlaceKind(0)==Kind::Eye&&PlaceKind(1)==Kind::D&&PlaceKind(3)==Kind::Hide&&PlaceKind(4)==Kind::Ui&&PlaceKind(15)==Kind::Row&&PlaceKind(16)==Kind::None);
     {
         // The frame's order with the inventory on the hide: the eyes, the hide (914 x 700), the menu, the laser's dot.
         const Kind kinds[]={Kind::Eye,Kind::Hide,Kind::Ui,ClassFor(64,64)};
@@ -32,13 +32,13 @@ int main() {
     // The frame's pictures by their sizes (panel_atlas.h and the painters'): each in the smallest class.
     assert(ClassFor(64,64)==Kind::A&&ClassFor(64,32)==Kind::A&&ClassFor(128,81)==Kind::A&&ClassFor(96,96)==Kind::A&&ClassFor(32,16)==Kind::A);
     assert(ClassFor(128,256)==Kind::B&&ClassFor(240,144)==Kind::B&&ClassFor(256,192)==Kind::B&&ClassFor(64,160)==Kind::B);
-    assert(ClassFor(320,64)==Kind::B&&ClassFor(512,96)==Kind::B&&ClassFor(512,256)==Kind::B&&ClassFor(512,112)==Kind::B&&ClassFor(512,512)==Kind::C);
-    assert(ClassFor(640,320)==Kind::Panel&&ClassFor(768,768)==Kind::Panel&&ClassFor(914,700)==Kind::Panel&&ClassFor(768,864)==Kind::Panel&&ClassFor(1280,1024)==Kind::D);
+    assert(ClassFor(320,64)==Kind::Row&&ClassFor(512,96)==Kind::Row&&ClassFor(512,256)==Kind::B&&ClassFor(512,112)==Kind::Row&&ClassFor(512,512)==Kind::C);
+    assert(ClassFor(640,320)==Kind::Panel&&ClassFor(768,768)==Kind::Panel&&ClassFor(914,700)==Kind::D&&ClassFor(768,864)==Kind::Panel&&ClassFor(1280,1024)==Kind::D);
     assert(ClassFor(1536,112)==Kind::None&&ClassFor(0,10)==Kind::None);
     // Centred: the picture's offset in its cell, and the quad's growth.
     {
         const Fit f=Centre(CellOf(12),128,81);
-        assert(f.x==CellOf(12).x&&f.y==CellOf(12).y+23&&std::fabs(f.scaleW-1)<1e-6f&&std::fabs(f.scaleH-128.f/81.f)<1e-6f);
+        assert(f.x==CellOf(12).x+192&&f.y==CellOf(12).y+23&&std::fabs(f.scaleW-1)<1e-6f&&std::fabs(f.scaleH-128.f/81.f)<1e-6f);
         const Fit g=Centre(CellOf(1),768,768);
         assert(g.x==256&&g.y==128&&std::fabs(g.scaleW-1280.f/768.f)<1e-6f&&std::fabs(g.scaleH-1024.f/768.f)<1e-6f);
     }
@@ -47,7 +47,7 @@ int main() {
         const Kind kinds[]={Kind::Eye,Kind::A,Kind::D,Kind::B,Kind::A,Kind::Ui,Kind::Map};
         int place[7];
         assert(Assign(kinds,7,16,place)==0);
-        assert(place[0]==0&&place[2]==1&&place[5]==4&&place[6]==5&&place[3]==9&&place[1]==12&&place[4]==13);
+        assert(place[0]==0&&place[2]==1&&place[5]==4&&place[6]==5&&place[3]==9&&place[1]==10&&place[4]==12);
     }
     // Maps keep priority. Spare map cells accept copies of the same size.
     {
@@ -68,14 +68,46 @@ int main() {
         assert(!Assign(kinds,6,5,place,1)&&place[5]==-1);
         assert(Assign(kinds,6,5,place)==1);
     }
-    // A visor, wheel, two maps, two square pictures and three wide bars
-    // all fit with native UI, leather and four small indicators.
+    // Use real source sizes, including small markers that can fit a thin strip.
+    const auto fixed=[](const Size* sizes,int n){
+        Kind kinds[16]{};int place[16];bool used[16]{};
+        for(int i=1;i<n;++i)kinds[i]=sizes[i].w?ClassFor(sizes[i].w,sizes[i].h):Kind::Map;
+        assert(!Assign(kinds,n,16,place,0,sizes));
+        for(int i=0;i<n;++i){
+            assert(place[i]>=0&&place[i]<16&&!used[place[i]]);
+            used[place[i]]=true;
+            if(Copied(kinds[i]))assert(CanCopy(kinds[i],place[i],sizes[i]));
+        }
+    };
     {
-        const Kind kinds[]={Kind::Eye,Kind::Panel,Kind::D,Kind::Hide,Kind::Ui,Kind::Map,Kind::Map,
-                            Kind::C,Kind::C,Kind::B,Kind::B,Kind::B,Kind::A,Kind::A,Kind::A,Kind::A};
-        int place[16];
-        assert(!Assign(kinds,16,16,place));
-        for(int i=0;i<16;++i)if(Copied(kinds[i]))assert(CanCopy(kinds[i],place[i]));
+        // Both maps, low HP and mana, guard strain, six companion rows,
+        // wrist vitals, compass and marker, location and both merc bars.
+        const Size combat[]={{},{},{},{1024,1024},{512,512},{256,256},{768,864},
+                             {512,256},{512,96},{32,16},{256,80},{512,80},{512,80}};
+        fixed(combat,13);
+        const Size chat[]={{},{768,88},{768,512},{768,62},{640,320},{64,32},{64,64},{64,64}};
+        fixed(chat,8);
+        const Size belt[]={{},{128,81},{128,81},{128,81},{128,81},{96,96},{96,96},{512,80}};
+        fixed(belt,8);
+        const Size party[]={{},{512,80},{512,80},{512,80},{512,80},
+                            {512,80},{512,80},{512,80},{512,80}};
+        fixed(party,9);
+        const Size full[]={{},{},{},{1024,1024},{768,768},{512,512},{512,512},
+                           {512,256},{256,192},{128,256},{128,81},{128,81},{128,81},{64,32}};
+        fixed(full,14);
+    }
+    {
+        // A returning board and caption must keep their sizes. Two maps
+        // still have steady places while the two native crops are idle.
+        Size previous[16]{},sizes[4]{};
+        previous[4]={1536,1536};previous[5]=sizes[1]={1536,190};
+        previous[6]=sizes[2]={768,285};previous[7]=previous[8]={512,512};
+        const Kind ui[]={Kind::Eye,Kind::Ui,Kind::Ui,Kind::A};
+        int place[4];assert(!Assign(ui,4,16,place,0,sizes,previous));
+        assert(place[1]==5&&place[2]==6&&place[3]>6);
+        const Kind maps[]={Kind::Eye,Kind::Map,Kind::Map};
+        sizes[1]=sizes[2]={512,512};
+        assert(!Assign(maps,3,16,place,0,sizes,previous)&&place[1]==7&&place[2]==8);
     }
     {
         const Kind kinds[]={Kind::Eye,Kind::D,Kind::Panel,Kind::Panel};

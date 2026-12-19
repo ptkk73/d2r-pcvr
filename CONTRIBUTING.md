@@ -111,10 +111,12 @@ something in the headset:
   size class. A picture that must not be copied (the leather hide: its grown quad
   fought with the menu in front of it, #650) gets a place of its own in
   `layer_slots.h`, with a stand-in of the same rect.
-- Prefer fixed cells. Spare map places accept 512x512 cells. If no compatible
-  cell remains, required layers use their original subimages in unused places
-  up to the runtime limit. This can cause a SteamVR resize, so give frequent
-  overflow panels a matching cell when changing the layout.
+- All four square cells can carry maps. The short cells fit compass, party
+  and chat crops. Match the actual crop dimensions and try moving compatible
+  pictures before resizing. Native menu crops reuse their previous extents.
+  Keep the atlas at 2048 × 2056. When no fixed assignment exists, required
+  layers keep their original subimages up to the runtime limit. This last
+  resort can still cause a SteamVR resize.
 - Keep the draw order: each place draws over the ones before it, so a picture
   that sits under another (the hide under the tabbed menu) needs an earlier place.
 - To check a change in a headset, read `Frame layers: ten seconds: N copies made
