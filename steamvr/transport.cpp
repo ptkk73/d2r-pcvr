@@ -2658,15 +2658,14 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         if(k==Kind::Eye)eye=true;
         kinds[i]=k;
     }
-    int left=Assign(kinds.data(),int(count),places,placeOf.data());
-    // The last optionalTail pictures (the hit indicator's glows) are the least: last in, so they take only a place
-    // nothing before them wanted, and one with no place left is simply not shown, not counted as left out.
-    for(uint32_t i=count-std::min(optionalTail,count);i<count;++i)if(placeOf[i]<0)--left;
+    if(Assign(kinds.data(),int(count),int(capacity),placeOf.data(),int(std::min(optionalTail,count))))return false;
+    int submitted=places;
     std::array<const XrCompositionLayerBaseHeader*,32> placed{};
     std::array<SlotCopy,PlaceCount> copies{};size_t copyCount=0;
     for(uint32_t i=0;i<count;++i) {
         const int p=placeOf[i];if(p<0)continue;
-        if(Copied(PlaceKind(p))) {
+        submitted=std::max(submitted,p+1);
+        if(CanCopy(kinds[i],p)) {
             auto q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
             const auto r=q.subImage.imageRect;const Cell cell=CellOf(p);const Fit fit=Centre(cell,r.extent.width,r.extent.height);
             // Only blood currently supplies a content revision here. Other panels
@@ -2678,16 +2677,19 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
             q.subImage.swapchain=slotChain;q.subImage.imageRect={{cell.x,cell.y},{cell.w,cell.h}};
             q.size.width*=fit.scaleW;q.size.height*=fit.scaleH;
             quads[size_t(p)]=q;placed[size_t(p)]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quads[size_t(p)]);
-        } else placed[size_t(p)]=layers[i];
+        } else {
+            placed[size_t(p)]=layers[i];
+            // A borrowed place must never replace a native stand-in's source.
+            if(kinds[i]!=PlaceKind(p))continue;
+            if(kinds[i]==Kind::Map)slotMapChain=mapEye.chain;
+            if(kinds[i]==Kind::Ui||kinds[i]==Kind::Hide){
+                const auto& q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
+                if(kinds[i]==Kind::Ui){slotUiChain=q.subImage.swapchain;slotUiRect=q.subImage.imageRect;}
+                else slotHideRect=q.subImage.imageRect;
+            }
+        }
     }
     if(copyCount&&!CopySlots(copies.data(),copyCount))return false;
-    for(int p=0;p<places;++p) {
-        if(!placed[size_t(p)]||PlaceKind(p)==Kind::Eye)continue;
-        const auto& q=*reinterpret_cast<const XrCompositionLayerQuad*>(placed[size_t(p)]);
-        if(PlaceKind(p)==Kind::Ui){slotUiChain=q.subImage.swapchain;slotUiRect=q.subImage.imageRect;}
-        else if(PlaceKind(p)==Kind::Map)slotMapChain=q.subImage.swapchain;
-        else if(PlaceKind(p)==Kind::Hide)slotHideRect=q.subImage.imageRect;
-    }
     if(slotUiChain!=uiEye.chain)slotUiChain=XR_NULL_HANDLE;
     if(slotMapChain!=mapEye.chain)slotMapChain=XR_NULL_HANDLE;
     standIns=0;
@@ -2698,7 +2700,12 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         q.space=headSpace;q.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
         q.pose.orientation.w=1;q.pose.position.z=1;q.size={.001f,.001f};   // a millimetre, behind the head
         const Kind k=PlaceKind(p);
-        if(k==Kind::Ui&&slotUiChain){q.subImage.swapchain=slotUiChain;q.subImage.imageRect=slotUiRect;}
+        // Keep the previous extent through idle frames after a direct spill.
+        // Only session-lived atlas chains are marked safe for reuse.
+        if(uint32_t(p)<placesKeptCount&&placesKept[p].standIn){
+            q.subImage.swapchain=placesKept[p].chain;q.subImage.imageRect=placesKept[p].rect;
+        }
+        else if(k==Kind::Ui&&slotUiChain){q.subImage.swapchain=slotUiChain;q.subImage.imageRect=slotUiRect;}
         else if(k==Kind::Hide&&staticChain) {
             // The static atlas is always there: the hide's own rect, so the place keeps the hide's size.
             q.subImage.swapchain=staticChain;
@@ -2709,18 +2716,12 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         else {
             // A copy class's own cell; the map's a cell of its size; the eyes' and the menus' (nothing of theirs
             // to show again) the largest cell.
-            const Cell c=Copied(k)?CellOf(p):k==Kind::Map?CellOf(6):CellOf(1);
+            const Cell c=CellOf(p).w?CellOf(p):CellOf(1);
             q.subImage.swapchain=slotChain;q.subImage.imageRect={{c.x,c.y},{c.w,c.h}};
         }
         placed[size_t(p)]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);++standIns;
     }
-    // Left out (no free place of their size): said, a line per ten seconds at most.
-    static ULONGLONG leftSaidAt=0;static int leftSince=0;leftSince+=left;
-    if(leftSince&&GetTickCount64()>=leftSaidAt) {
-        char line[320];std::snprintf(line,sizeof line,"Frame layers: %d pictures left out over ten seconds (no free place of their size, or not from an atlas, the native menus or the map: CONTRIBUTING.md, Panels in the headset; this frame %d of %u)",leftSince,left,count);
-        Say(line);leftSince=0;leftSaidAt=GetTickCount64()+10000;
-    }
-    layers=placed;count=uint32_t(places);
+    layers=placed;count=uint32_t(submitted);
     return true;
 }
 // The pointer: the beam (rows 0-31) and the dot (32-95), 64 wide.
@@ -11687,7 +11688,7 @@ void EndPair() {
         static bool reported=false;
         if(!reported){Say("Frame OpenXR: transparent quad prefix prevents Wine mixed-layer allocation overlap");reported=true;}
     }
-    // Steady places (layer_slots.h): every place keeps one size, so SteamVR never remakes its copy of one
+    // Steady places (layer_slots.h): prefer fixed sizes to avoid SteamVR remaking its copies
     // (each remake flashes across the view on SteamVR 2.19). Without the slot image, as before below.
     std::array<XrCompositionLayerQuad,layerslots::PlaceCount> slotQuads{};uint32_t standInCount=0;
     const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&PlaceInSlots(layers,count,capacity,slotQuads,standInCount,hitShown);

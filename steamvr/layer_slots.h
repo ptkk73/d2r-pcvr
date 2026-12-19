@@ -9,7 +9,7 @@
 // texture 'Scene resize ...'"). On SteamVR 2.19 every such remake flashes across the view on the Steam
 // Frame. With only the eye images submitted (a dev build, 2026-12-03 00:40) SteamVR made no copy at all
 // in the world and nothing flashed.
-// So the frame keeps a fixed list of places whose sizes never change: place 0 the eyes, then one for the
+// So the frame keeps a fixed list of places with stable sizes whenever possible: place 0 the eyes, then two large cells,
 // native menus, then size classes biggest first. A picture from the static or shared atlas is copied,
 // centred, into a cell of its class in the slot image (one swapchain), and its quad grows by the margin
 // so it shows at the same size and place; a place nothing uses holds a stand-in of its own size, a
@@ -50,8 +50,8 @@ constexpr Size ClassSize(Kind k){
 constexpr int Rank(Kind k){return int(k);}
 constexpr bool Copied(Kind k){return k==Kind::A||k==Kind::B||k==Kind::C||k==Kind::D;}
 // The places after the eyes' (place 0), in order. 1 + 15 = 16, SteamVR's layer limit.
-constexpr std::array<Kind,15> Places{Kind::D,Kind::Hide,Kind::Ui,Kind::Map,Kind::Map,Kind::C,Kind::C,
-                                     Kind::B,Kind::B,Kind::B,Kind::A,Kind::A,Kind::A,Kind::A,Kind::A};
+constexpr std::array<Kind,15> Places{Kind::D,Kind::D,Kind::Hide,Kind::Ui,Kind::Map,Kind::Map,Kind::C,Kind::C,
+                                     Kind::B,Kind::B,Kind::B,Kind::A,Kind::A,Kind::A,Kind::A};
 constexpr int PlaceCount=1+int(Places.size());
 constexpr Kind PlaceKind(int place){return place<=0?Kind::Eye:place<PlaceCount?Places[size_t(place-1)]:Kind::None;}
 // The smallest copy class a w x h picture fits; None if it fits none (it then keeps its own place).
@@ -61,54 +61,63 @@ constexpr Kind ClassFor(int w,int h){
 }
 // The slot image: the copy places' cells, Gap apart. D's two down the left, C, B and A to their right.
 constexpr int Gap=8;
-constexpr int ImageWidth=2048;
+constexpr int ImageWidth=1280+Gap+512+Gap+256;
+constexpr int ImageHeight=4*512+3*Gap;
 constexpr Cell CellOf(int place){
-    constexpr int right=1280+Gap;                    // the column right of the D cells
-    switch(place){
-        case 1:return {0,0,1280,1024};
-        case 6:return {right,0,512,512};
-        case 7:return {right,512+Gap,512,512};
-        case 8:return {right,2*(512+Gap),256,256};
-        case 9:return {right+256+Gap,2*(512+Gap),256,256};
-        case 10:return {right,2*(512+Gap)+256+Gap,256,256};
-        case 11:return {right+256+Gap,2*(512+Gap)+256+Gap,128,128};
-        case 12:return {right+256+Gap+128+Gap,2*(512+Gap)+256+Gap,128,128};
-        case 13:return {right+256+Gap+2*(128+Gap),2*(512+Gap)+256+Gap,128,128};
-        case 14:return {right+256+Gap,2*(512+Gap)+256+Gap+128+Gap,128,128};
-        case 15:return {right+256+Gap+128+Gap,2*(512+Gap)+256+Gap+128+Gap,128,128};
-        default:return {};
-    }
+    constexpr int right=1280+Gap,small=right+512+Gap;
+    if(place==1||place==2)return {0,(place-1)*(1024+Gap),1280,1024};
+    // Native maps and copied C pictures have identical compositor extents.
+    if(place>=5&&place<=8)return {right,(place-5)*(512+Gap),512,512};
+    if(place>=9&&place<=11)return {small,(place-9)*(256+Gap),256,256};
+    if(place>=12&&place<PlaceCount)return {small,3*(256+Gap)+(place-12)*(128+Gap),128,128};
+    return {};
 }
-constexpr int ImageHeight=2*1024+Gap;
 // A picture of w x h centred in its cell: where it goes, and how much bigger its quad is.
 struct Fit {int x=0,y=0;float scaleW=1,scaleH=1;};
 constexpr Fit Centre(Cell cell,int w,int h){
     return {cell.x+(cell.w-w)/2,cell.y+(cell.h-h)/2,float(cell.w)/float(w),float(cell.h)/float(h)};
 }
-// The frame's pictures, in submission order: their kinds. Each goes to a place: first by rank (bigger
-// before smaller; the same rank in their order), each to the first free place of its kind; a copied
-// picture with none of its kind free to a free place of a bigger copy class. placeOf[i]: its place, or
-// -1 (no room: left out this frame). places: how many places the runtime allows (at most PlaceCount).
-// Returns the pictures left out.
-inline int Assign(const Kind* kinds,int n,int places,int* placeOf){
-    if(places>PlaceCount)places=PlaceCount;
-    std::array<bool,PlaceCount> taken{};
-    int left=0;
+// Reserve native places first. Fit required copies largest first, then optional
+// glows. Only copy into compatible cells. Surplus layers keep their original
+// subimages in unused places, including any beyond the fixed layout.
+inline int Assign(const Kind* kinds,int n,int capacity,int* placeOf,int optionalTail=0){
+    constexpr int Max=32;
+    if(capacity>Max)capacity=Max;
+    const int fixed=capacity<PlaceCount?capacity:PlaceCount;
+    const int required=n-optionalTail;
+    std::array<bool,Max> taken{};
     for(int i=0;i<n;++i)placeOf[i]=-1;
-    for(int rank=Rank(Kind::Eye);rank<=Rank(Kind::A);++rank)
-        for(int i=0;i<n;++i) {
-            if(Rank(kinds[i])!=rank)continue;
-            const auto take=[&](Kind want){
-                for(int p=0;p<places;++p)if(!taken[size_t(p)]&&PlaceKind(p)==want){taken[size_t(p)]=true;placeOf[i]=p;return true;}
-                return false;
-            };
-            bool placed=take(kinds[i]);
-            if(!placed&&Copied(kinds[i]))
-                for(int bigger=Rank(kinds[i])-1;!placed&&bigger>=Rank(Kind::D);--bigger)
-                    if(Copied(Kind(bigger)))placed=take(Kind(bigger));
-            if(!placed)++left;
+    auto take=[&](int i,int first,int end,Kind want=Kind::None){
+        for(int p=first;p<end;++p)if(!taken[p]&&(want==Kind::None||PlaceKind(p)==want)){
+            taken[p]=true;placeOf[i]=p;return true;
         }
-    for(int i=0;i<n;++i)if(kinds[i]==Kind::None&&placeOf[i]<0)++left;
+        return false;
+    };
+    for(int i=0;i<required;++i)
+        if(!Copied(kinds[i])&&kinds[i]!=Kind::None)take(i,0,fixed,kinds[i]);
+    // Keep secondary menu crops above their board and below pointers.
+    for(int i=0;i<required;++i)
+        if(kinds[i]==Kind::Ui&&placeOf[i]<0)take(i,5,fixed);
+    for(int pass=0;pass<2;++pass){
+        const int begin=pass?required:0,end=pass?n:required;
+        for(Kind k:{Kind::D,Kind::C,Kind::B,Kind::A})
+            for(int i=begin;i<end;++i)if(kinds[i]==k){
+                for(Kind dest:{Kind::A,Kind::B,Kind::C,Kind::Map,Kind::D})
+                    if(ClassSize(dest).w>=ClassSize(k).w&&take(i,1,fixed,dest))break;
+            }
+        for(int i=begin;i<end;++i)if(placeOf[i]<0){
+            // Use spare overlay positions before borrowing native places.
+            if(take(i,5,fixed)||take(i,PlaceCount,capacity))continue;
+            if(!pass&&!take(i,1,fixed))take(i,0,fixed);
+        }
+    }
+    int left=0;
+    for(int i=0;i<required;++i)if(placeOf[i]<0)++left;
     return left;
+}
+constexpr bool CanCopy(Kind source,int place){
+    const auto cell=CellOf(place);
+    const auto size=ClassSize(source);
+    return Copied(source)&&cell.w>=size.w&&cell.h>=size.h;
 }
 }
