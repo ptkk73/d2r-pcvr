@@ -111,10 +111,10 @@ something in the headset:
   size class. A picture that must not be copied (the leather hide: its grown quad
   fought with the menu in front of it, #650) gets a place of its own in
   `layer_slots.h`, with a stand-in of the same rect.
-- Prefer fixed cells. Spare map places accept 512x512 cells. If no compatible
-  cell remains, required layers use their original subimages in unused places
-  up to the runtime limit. This can cause a SteamVR resize, so give frequent
-  overflow panels a matching cell when changing the layout.
+- Keep each overlay place at a fixed extent. Spare map places accept 512x512
+  cells. Oversized pictures and native UI crops are resampled into fixed cells
+  before releasing the source images. Keep the quad's physical size unchanged
+  when resampling. New swapchains need a readable source for this pass.
 - Keep the draw order: each place draws over the ones before it, so a picture
   that sits under another (the hide under the tabbed menu) needs an earlier place.
 - To check a change in a headset, read `Frame layers: ten seconds: N copies made

@@ -62,9 +62,19 @@ constexpr Kind ClassFor(int w,int h){
 // The slot image: the copy places' cells, Gap apart. D's two down the left, C, B and A to their right.
 constexpr int Gap=8;
 constexpr int ImageWidth=1280+Gap+512+Gap+256;
-constexpr int ImageHeight=4*512+3*Gap;
+constexpr int UiTop=4*(512+Gap);
+constexpr int HideTop=UiTop+1152+Gap;
+constexpr int ImageHeight=HideTop+800;
+constexpr int MaxPlaces=32;
 constexpr Cell CellOf(int place){
     constexpr int right=1280+Gap,small=right+512+Gap;
+    if(place==0)return {1032+200,HideTop+600,192,192}; // only for a completely full frame without eyes
+    if(place==3)return {0,HideTop,1024,800};
+    if(place==4)return {0,UiTop,2048,1152};
+    if(place>=PlaceCount&&place<MaxPlaces){
+        const int i=place-PlaceCount;
+        return {1032+(i%5)*200,HideTop+(i/5)*200,192,192};
+    }
     if(place==1||place==2)return {0,(place-1)*(1024+Gap),1280,1024};
     // Native maps and copied C pictures have identical compositor extents.
     if(place>=5&&place<=8)return {right,(place-5)*(512+Gap),512,512};
@@ -78,10 +88,10 @@ constexpr Fit Centre(Cell cell,int w,int h){
     return {cell.x+(cell.w-w)/2,cell.y+(cell.h-h)/2,float(cell.w)/float(w),float(cell.h)/float(h)};
 }
 // Reserve native places first. Fit required copies largest first, then optional
-// glows. Only copy into compatible cells. Surplus layers keep their original
-// subimages in unused places, including any beyond the fixed layout.
+// glows. Only copy into compatible cells. Surplus pictures are resampled into
+// unused cells without changing the compositor extent.
 inline int Assign(const Kind* kinds,int n,int capacity,int* placeOf,int optionalTail=0){
-    constexpr int Max=32;
+    constexpr int Max=MaxPlaces;
     if(capacity>Max)capacity=Max;
     const int fixed=capacity<PlaceCount?capacity:PlaceCount;
     const int required=n-optionalTail;
