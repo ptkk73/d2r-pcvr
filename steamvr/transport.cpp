@@ -1792,6 +1792,9 @@ math::Vec handVelocity[2]{};bool handVelocityKnown[2]{};
 XrSpace aimSpace=XR_NULL_HANDLE,leftAimSpace=XR_NULL_HANDLE;
 XrPosef menuPose{};
 bool menuPlaced=false;
+bool startupPanel=true;
+ULONGLONG startupClickUntil=0;
+float startupU=0,startupV=0;
 // A cinematic plays (gamestate::CinemaPlaying, cinema_screen.h): the flat panel is the cinema screen -
 // [cinema] distance ahead at eye height, [cinema] width wide, showing only the frame's movie band.
 bool cinemaMode=false;
@@ -1844,7 +1847,14 @@ FlatSurface FlatPanel() {
         const auto screen=cinema::ScreenSize(band,cinemaWidth.load());
         return {{screen.width,screen.height},{{int32_t(band.x),int32_t(band.y)},{int32_t(band.w),int32_t(band.h)}},band};
     }
-    return {panels::Fit(width,height,panelWidth),{{0,0},{int32_t(width),int32_t(height)}},{0,0,width,height}};
+    // The title is letterboxed inside a square eye texture. Size its visible
+    // artwork, keeping the complete canvas for both the quad and laser.
+    auto size=panels::Fit(width,height,panelWidth);
+    if(startupPanel&&size.width>0) {
+        const float scale=std::min(1.48f,1.80f/size.width);
+        if(scale>1.f){size.width*=scale;size.height*=scale;}
+    }
+    return {size,{{0,0},{int32_t(width),int32_t(height)}},{0,0,width,height}};
 }
 XrPosef Placed(panels::Placement base,panels::Offset offset) {
     return PanelPose(panels::Apply(base,panels::Limit(base,offset,V(head.position))));
@@ -1973,7 +1983,7 @@ void PulseUiKey(WORD virtualKey) {
     INPUT key{};key.type=INPUT_KEYBOARD;key.ki.wScan=scan;key.ki.dwFlags=KEYEVENTF_SCANCODE;key.ki.dwExtraInfo=panels::InjectedKeyTag;
     if(SendInput(1,&key,sizeof key)!=1){Say("Frame OpenXR: UI key injection failed");return;}
     heldKeyScan=scan;keyReleaseAt=GetTickCount64()+125;
-    Say(virtualKey==VK_ESCAPE?"Frame OpenXR: menu Escape scan code down":"Frame OpenXR: inventory I scan code down");
+    Say(virtualKey==VK_RETURN?"Frame OpenXR: title confirm Enter":virtualKey==VK_ESCAPE?"Frame OpenXR: menu Escape scan code down":"Frame OpenXR: inventory I scan code down");
 }
 void PanelModifier(WORD key,bool wanted,bool& held) {
     if(wanted==held)return;
@@ -2004,6 +2014,7 @@ void ReleasePanelInput() {
         if(held){INPUT up{};up.type=INPUT_MOUSE;up.mi.dwFlags=i?MOUSEEVENTF_RIGHTUP:MOUSEEVENTF_LEFTUP;SendInput(1,&up,sizeof up);held=false;}
     }
     PanelModifier(VK_CONTROL,false,controlDown);PanelModifier(VK_SHIFT,false,shiftDown);
+    startupClickUntil=0;
     panelMouse.Suspend();panelScroll={};panelGrab.Suspend();
 }
 weaponskills::ContactContext ShieldContext(const melee::Sample& sample,uint64_t session) {
@@ -3816,7 +3827,11 @@ void MenuPointer(const menus::Pad& controls) {
     XrSpaceLocation aim{XR_TYPE_SPACE_LOCATION};
     const auto flags=XR_SPACE_LOCATION_POSITION_VALID_BIT|XR_SPACE_LOCATION_ORIENTATION_VALID_BIT|
         XR_SPACE_LOCATION_POSITION_TRACKED_BIT|XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
-    const bool aimTracked=uiActive&&XR_SUCCEEDED(pLocateSpace(UiAimSpace(),space,frameState.predictedDisplayTime,&aim))&&(aim.locationFlags&flags)==flags;
+    // At startup a runtime can supply a valid inferred hand position before
+    // positional tracking settles. Still require a live tracked pointing direction.
+    const bool opening=startupPanel&&panelMode&&!cinemaMode&&!spatialMode&&menuPlaced&&state==XR_SESSION_STATE_FOCUSED;
+    const auto required=opening?(flags&~XR_SPACE_LOCATION_POSITION_TRACKED_BIT):flags;
+    const bool aimTracked=uiActive&&XR_SUCCEEDED(pLocateSpace(UiAimSpace(),space,frameState.predictedDisplayTime,&aim))&&(aim.locationFlags&required)==required;
     math::PanelHit hit{};
     if(aimTracked) {
         const auto ray=V(aim.pose.position),direction=math::Rotate(Q(aim.pose.orientation),{0,0,-1});
@@ -4272,6 +4287,11 @@ void MenuPointer(const menus::Pad& controls) {
         }
     }
     const bool dropOwns=menuDrop.Down();   // X down: the trigger is the drop's
+    const bool titleLaser=opening&&aimTracked&&pointerHit&&!onButton&&!keyboardShown;
+    const bool titlePress=titleLaser&&pressed&&!triggerWasDown&&!controls.buttons;
+    // A stick nudge can leave controller navigation latched. A fresh trigger
+    // on the opening panel explicitly returns control to the laser.
+    if(titlePress)menuNavigation.Reset();
     const bool wasNative=menuNavigation.Native();
     // Held in the hand (the world kept round it), the left stick walks and the right stick
     // turns (tester 2026-10-29: "cannot rotate with right stick"): neither moves the menu's
@@ -4279,6 +4299,7 @@ void MenuPointer(const menus::Pad& controls) {
     // flipped the laser to controller navigation (owner's rev1 log: "native controller
     // navigation" / "laser navigation" every second while walking and turning), hiding it.
     menus::Pad navigation=controls;
+    if(titleLaser&&pressed&&!controls.buttons)navigation.lx=navigation.ly=navigation.rx=navigation.ry=0;
     if(leatherMode&&leatherShown.load())navigation.lx=navigation.ly=navigation.rx=navigation.ry=0;
     if(onButton||onNativeSlots||statsPress.Held()||respecPress.Held()||mercStancePress.Held()||stashInput.Held()||keyboardPress.Held()||dropOwns)navigation.rt=0;   // a button's or the drop's trigger is never the game's RT
     // At the stash a stick pushed left or right turns the tab (below), so it does not take the
@@ -4626,7 +4647,17 @@ void MenuPointer(const menus::Pad& controls) {
     if(scroll.wheel){INPUT wheel{};wheel.type=INPUT_MOUSE;wheel.mi.dwFlags=MOUSEEVENTF_WHEEL;
         wheel.mi.mouseData=DWORD(scroll.wheel);
         if(SendInput(1,&wheel,sizeof wheel)!=1)Say("Frame stats drag: scroll input refused");}
-    const auto edges=panelMouse.Step(active,gamePointer,laserClick.Left()&&!scroll.consume,laserClick.Right());
+    // FocusGameForUi posts to the window thread. MouseGate otherwise consumes
+    // the down edge while unfocused. Replay once only on the same spot.
+    const auto clickNow=GetTickCount64();
+    if(titlePress&&!focused&&gamePointer&&laserClick.Left()&&laser) {
+        startupClickUntil=clickNow+400;startupU=hit.u;startupV=hit.v;
+    }
+    if(!titleLaser||!gamePointer||!laser||controls.buttons||clickNow>startupClickUntil||
+       std::hypot(hit.u-startupU,hit.v-startupV)>.045f)startupClickUntil=0;
+    const bool recovered=active&&startupClickUntil!=0&&GetForegroundWindow()==gameWindow;
+    if(recovered){startupClickUntil=0;panelMouse.held[0]=false;}
+    const auto edges=panelMouse.Step(active,gamePointer,(recovered||laserClick.Left())&&!scroll.consume,laserClick.Right());
     panelinput::ItemHover(active,gamePointer||parkOnTitle,panelMouse.down[0]||panelMouse.down[1]);
     if(spatialMode&&!gamestate::PauseOpen()&&!journalMode&&active&&gamePointer&&fieldX>=0&&fieldY>=0&&!runeOwns&&!collection::TabWanted()&&
        !panelMouse.down[0]&&!panelMouse.down[1]&&!gamestate::CursorItemHeld()&&uiWidth>0&&
@@ -6474,6 +6505,27 @@ void Input() {
     if(paused)controls.buttons&=uint16_t(~menus::Start);
     if(!settingsOwned&&!settingsChord&&focused&&((!nativeUi&&menuPressed)||
        (paused&&(menuPressed||gripMenuPressed))))PulseUiKey(VK_ESCAPE);
+    // The title can remain open across the flat-to-stereo transition.
+    // Confirm independently of panel placement, pointer hits and navigation mode.
+    static bool titleAWas=false,titleAConsumed=false;
+    static ULONGLONG titleConfirmUntil=0;
+    const bool titleA=(controls.buttons&menus::A)!=0;
+    const bool titleReady=gamestate::TitleScreenOpen()&&state==XR_SESSION_STATE_FOCUSED&&
+        !settingsOwned&&!settingsChord&&!modUi&&!cinemaMode;
+    const auto titleNow=GetTickCount64();
+    if(!titleReady||titleNow>titleConfirmUntil)titleConfirmUntil=0;
+    if(titleReady&&titleA&&!titleAWas) {
+        titleAConsumed=true;
+        titleConfirmUntil=titleNow+500;
+        if(!focused)focused=FocusGameForUi();
+    }
+    if(titleConfirmUntil&&focused&&GetForegroundWindow()==gameWindow&&gamestate::TitleScreenOpen()) {
+        titleConfirmUntil=0;
+        PulseUiKey(VK_RETURN);
+    }
+    titleAWas=titleA;
+    if(!titleA)titleAConsumed=false;
+    if(titleAConsumed)controls.buttons&=uint16_t(~menus::A);
     {   // The campfire's and the main menu's board (campfirePointer): Right B is Back - Escape to the game, which
         // closes what is open over the menu (the options behind the cog under Play could not be closed, owner
         // 2026-11-13). Not while the name keyboard is up nor with VR Settings open; on the press, once.
@@ -9185,6 +9237,7 @@ bool Begin(bool pair=false) {
     frame=true;render=frameState.shouldRender;valid=false;motionHeadTracked=false;compassFrame=false;
     bowRenderTime=GetTickCount64();
     const bool loaded=inWorld&&inWorld();
+    if(loaded||campfirePointer.load())startupPanel=false;
     if(loaded&&!worldWasLoaded)worldCalibrationPending=true;
     if(!loaded){worldCalibrationPending=worldRecenter=false;heroCarriedUntil=0;}   // no Leap is carried out of a game
     worldWasLoaded=loaded;
