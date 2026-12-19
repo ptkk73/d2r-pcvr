@@ -5208,9 +5208,10 @@ void Tick() {
     targetlock::AimPets(session,rays,groundRay);
     targetlock::Pump(scanWanted);
     const auto stamp=GetTickCount64();
-    const auto body=targetlock::PointedCorpse(session,stamp);
+    bool gestureLocked=false;
+    const auto body=targetlock::PointedCorpse(session,stamp,-1,&gestureLocked);
     const int activeSkill=body.id?framevr::AimRulesSkill():-1;
-    const bool showBody=body.id&&(activeSkill<0||framevr::aimrules::TargetsCorpse(activeSkill));
+    const bool showBody=body.id&&(gestureLocked||activeSkill<0||framevr::aimrules::TargetsCorpse(activeSkill));
     outlinedCorpse.store(showBody?body.id:0);
     // A Fist of the Heavens call (motions_paladin.h): the monster nearest the
     // weapon arm's line, in the same cone and reach as the hands' picks, is
@@ -5330,7 +5331,7 @@ bool PointSpellAim(float playerX,float playerY,float& targetX,float& targetY) {
 // answer with this monster for this skill.
 targetlock::CorpsePick CorpseTarget(int skill) {
     if(framevr::aimrules::TargetsCorpse(skill)&&mobaim::PetAim())
-        return targetlock::PointedCorpse(gamestate::LocalPlayer(),GetTickCount64());
+        return targetlock::PointedCorpse(gamestate::LocalPlayer(),GetTickCount64(),skill);
     return {};
 }
 // An explicit VR pick owns the query even if the picked unit just disappeared.
@@ -5725,9 +5726,9 @@ uintptr_t HookSpellHoverTarget(int player) {
         }
     }
     if(g_spellCast.directed&&uintptr_t(_ReturnAddress())==d2rsig::Addr(spellaimabi::HoverCallRva+5))return 0;
-    if(const auto body=targetlock::PointedCorpse(gamestate::LocalPlayer(),GetTickCount64());body.id&&mobaim::PetAim()) {
-        const int skill=framevr::NativeCastSkill();
-        if(framevr::aimrules::TargetsCorpse(skill))return worldobj::ClientMonster(body.id,-1,-1,true);
+    if(mobaim::PetAim()&&targetlock::PointedCorpse(gamestate::LocalPlayer(),GetTickCount64()).id) {
+        if(const auto body=CorpseTarget(framevr::NativeCastSkill());body.id)
+            return worldobj::ClientMonster(body.id,-1,-1,true);
     }
     // A pointing hand can own Consume even when no eligible demon is under it.
     if((mobaim::PetAim()&&(aimtargets::Pointing(0)||aimtargets::Pointing(1)))||
