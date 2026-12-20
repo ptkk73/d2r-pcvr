@@ -609,8 +609,8 @@ std::atomic<bool> fireOn{false};std::atomic<float> fireAmbient{.5f},fireBurstGai
 // The interaction palette, the companions' card and the allies' bars: regions of the shared atlas
 // (panelatlas::Interaction, Companions, Allies), no swapchains of their own (2026-12-02).
 bool allyAtlasPending=false,allyPaintValid=false;
-uint64_t allyPaintRequest=0,allyPaintAt=0;
-allyhealth::List allyPainted{},allyRequested{},allyCurrent{};
+uint64_t allyPaintRequest=0,allyPaintAt=0,allyMatchAt=0;
+allyhealth::List allyPainted{},allyCurrent{};
 unsigned wristAllyCount=0; // the pointed summon is an overhead-only row
 struct AllyPainted {allyhealth::List source;std::vector<uint8_t> pixels;};
 LatestWorker<allyhealth::List,AllyPainted> allyPainter([](const allyhealth::List& list){
@@ -2757,10 +2757,15 @@ XrRect2Di slotHideRect{};   // the hide's rect in the static atlas, for its plac
 // the frame's changed quads and stand-ins. False when the copies failed: layers are left as they were.
 bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uint32_t& count,uint32_t capacity,
                   std::array<XrCompositionLayerQuad,layerslots::PlaceCount>& quads,uint32_t& standIns,
-                  const XrCompositionLayerQuad& caption,uint32_t optionalTail=0) {
+                  uint32_t optionalTail=0) {
     using namespace layerslots;
     const int places=int(std::min<uint32_t>(capacity,uint32_t(PlaceCount)));
     std::array<Kind,32> kinds{};std::array<int,32> placeOf{};
+    std::array<layerslots::Size,32> sizes{},previous{};
+    for(uint32_t p=0;p<placesKeptCount&&p<capacity;++p){
+        const auto& r=placesKept[p].rect.extent;
+        previous[p]={r.width,r.height};
+    }
     bool eye=false;
     for(uint32_t i=0;i<count;++i) {
         const auto* l=layers[i];Kind k=Kind::None;
@@ -2772,9 +2777,10 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         else if(l&&l->type==XR_TYPE_COMPOSITION_LAYER_QUAD) {
             const auto& q=*reinterpret_cast<const XrCompositionLayerQuad*>(l);
             const auto chain=q.subImage.swapchain;const auto& e=q.subImage.imageRect.extent;
+            sizes[i]={e.width,e.height};
             if(!chain)k=Kind::None;
             else if(chain==eyes[0].chain||chain==eyes[1].chain)k=eye?Kind::None:Kind::Eye;
-            else if(chain==uiEye.chain)k=(&q==&caption)?Kind::Caption:Kind::Ui;
+            else if(chain==uiEye.chain)k=Kind::Ui; // Board and caption get separate native places.
             else if(chain==staticChain&&q.subImage.imageRect.offset.x==panelatlas::Leather.x&&q.subImage.imageRect.offset.y==panelatlas::Leather.y)k=Kind::Hide;
             else if(chain==mapEye.chain)k=Kind::Map;
             else if((chain==staticChain&&staticMaster)||(chain==sharedChain&&sharedMaster))k=ClassFor(e.width,e.height);
@@ -2782,15 +2788,14 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         if(k==Kind::Eye)eye=true;
         kinds[i]=k;
     }
-    int left=Assign(kinds.data(),int(count),places,placeOf.data());
-    // The last optionalTail pictures (the hit indicator's glows) are the least: last in, so they take only a place
-    // nothing before them wanted, and one with no place left is simply not shown, not counted as left out.
-    for(uint32_t i=count-std::min(optionalTail,count);i<count;++i)if(placeOf[i]<0)--left;
+    if(Assign(kinds.data(),int(count),int(capacity),placeOf.data(),int(std::min(optionalTail,count)),sizes.data(),previous.data()))return false;
+    int submitted=places;
     std::array<const XrCompositionLayerBaseHeader*,32> placed{};
     std::array<SlotCopy,PlaceCount> copies{};size_t copyCount=0;
     for(uint32_t i=0;i<count;++i) {
         const int p=placeOf[i];if(p<0)continue;
-        if(Copied(PlaceKind(p))) {
+        submitted=std::max(submitted,p+1);
+        if(CanCopy(kinds[i],p,sizes[i])) {
             auto q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
             const auto r=q.subImage.imageRect;const Cell cell=CellOf(p);const Fit fit=Centre(cell,r.extent.width,r.extent.height);
             // Only blood currently supplies a content revision here. Other panels
@@ -2802,16 +2807,19 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
             q.subImage.swapchain=slotChain;q.subImage.imageRect={{cell.x,cell.y},{cell.w,cell.h}};
             q.size.width*=fit.scaleW;q.size.height*=fit.scaleH;
             quads[size_t(p)]=q;placed[size_t(p)]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quads[size_t(p)]);
-        } else placed[size_t(p)]=layers[i];
+        } else {
+            placed[size_t(p)]=layers[i];
+            // A borrowed place must never replace a native stand-in's source.
+            if(kinds[i]!=PlaceKind(p))continue;
+            if(kinds[i]==Kind::Map)slotMapChain=mapEye.chain;
+            if(kinds[i]==Kind::Ui||kinds[i]==Kind::Hide){
+                const auto& q=*reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
+                if(kinds[i]==Kind::Ui){slotUiChain=q.subImage.swapchain;slotUiRect=q.subImage.imageRect;}
+                else slotHideRect=q.subImage.imageRect;
+            }
+        }
     }
     if(copyCount&&!CopySlots(copies.data(),copyCount))return false;
-    for(int p=0;p<places;++p) {
-        if(!placed[size_t(p)]||PlaceKind(p)==Kind::Eye)continue;
-        const auto& q=*reinterpret_cast<const XrCompositionLayerQuad*>(placed[size_t(p)]);
-        if(PlaceKind(p)==Kind::Ui){slotUiChain=q.subImage.swapchain;slotUiRect=q.subImage.imageRect;}
-        else if(PlaceKind(p)==Kind::Map&&q.subImage.swapchain==mapEye.chain)slotMapChain=q.subImage.swapchain;
-        else if(PlaceKind(p)==Kind::Hide)slotHideRect=q.subImage.imageRect;
-    }
     if(slotUiChain!=uiEye.chain)slotUiChain=XR_NULL_HANDLE;
     if(slotMapChain!=mapEye.chain)slotMapChain=XR_NULL_HANDLE;
     standIns=0;
@@ -2822,7 +2830,20 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         q.space=headSpace;q.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
         q.pose.orientation.w=1;q.pose.position.z=1;q.size={.001f,.001f};   // a millimetre, behind the head
         const Kind k=PlaceKind(p);
-        if(k==Kind::Ui&&slotUiChain){q.subImage.swapchain=slotUiChain;q.subImage.imageRect=slotUiRect;}
+        // Match the last successful submission even when a native crop (e.g.
+        // class caption) goes idle. Never reuse a released UI/map handle.
+        if(uint32_t(p)<placesKeptCount&&placesKept[p].standIn){
+            q.subImage.swapchain=placesKept[p].chain;q.subImage.imageRect=placesKept[p].rect;
+        }
+        else if(p>0&&uiEye.chain&&uint32_t(p)<placesKeptCount&&placesKept[p].chain==uiEye.chain&&
+                previous[p].w>0&&previous[p].h>0&&uint32_t(previous[p].w)<=uiWidth&&uint32_t(previous[p].h)<=uiHeight){
+            q.subImage.swapchain=uiEye.chain;q.subImage.imageRect={{0,0},{previous[p].w,previous[p].h}};
+        }
+        else if(p>0&&previous[p].w>0&&previous[p].h>0&&
+                previous[p].w<=ImageWidth&&previous[p].h<=ImageHeight){
+            q.subImage.swapchain=slotChain;q.subImage.imageRect={{0,0},{previous[p].w,previous[p].h}};
+        }
+        else if(k==Kind::Ui&&slotUiChain){q.subImage.swapchain=slotUiChain;q.subImage.imageRect=slotUiRect;}
         else if(k==Kind::Hide&&staticChain) {
             // The static atlas is always there: the hide's own rect, so the place keeps the hide's size.
             q.subImage.swapchain=staticChain;
@@ -2833,18 +2854,12 @@ bool PlaceInSlots(std::array<const XrCompositionLayerBaseHeader*,32>& layers,uin
         else {
             // A copy class's own cell; the map's a cell of its size; the eyes' and the menus' (nothing of theirs
             // to show again) the largest cell.
-            const Cell c=Copied(k)?CellOf(p):k==Kind::Map?CellOf(6):CellOf(1);
+            const Cell c=CellOf(p).w?CellOf(p):CellOf(1);
             q.subImage.swapchain=slotChain;q.subImage.imageRect={{c.x,c.y},{c.w,c.h}};
         }
         placed[size_t(p)]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);++standIns;
     }
-    // Left out (no free place of their size): said, a line per ten seconds at most.
-    static ULONGLONG leftSaidAt=0;static int leftSince=0;leftSince+=left;
-    if(leftSince&&GetTickCount64()>=leftSaidAt) {
-        char line[320];std::snprintf(line,sizeof line,"Frame layers: %d pictures left out over ten seconds (no free place of their size, or not from an atlas, the native menus or the map: CONTRIBUTING.md, Panels in the headset; this frame %d of %u)",leftSince,left,count);
-        Say(line);leftSince=0;leftSaidAt=GetTickCount64()+10000;
-    }
-    layers=placed;count=uint32_t(places);
+    layers=placed;count=uint32_t(submitted);
     return true;
 }
 // The pointer: the beam (rows 0-31) and the dot (32-95), 64 wide.
@@ -6602,6 +6617,45 @@ void Input() {
     }
     StepDroppedBottles();
     StepBodies();
+    // Service the throttled ally repaint before continuous visor updates
+    // can consume every staging slot. Keep the existing upload limit.
+    {
+        const auto now=GetTickCount64();
+        const int mode=int(vrsettings::Read().values[settings::AllyHealthBars]);
+        allyCurrent=mode?allyhealthstate::Current(interactionInput.session,now):allyhealth::List{};
+        if(!allyCurrent.Current(interactionInput.session,now))allyCurrent={};
+        wristAllyCount=allyCurrent.count;
+        uint32_t bound=0;
+        if((mode&2)&&InspectSummon()) {
+            const auto pet=targetlock::PointedPet(interactionInput.session,now,handOutput.slot>=0?handOutput.hand:-1,AimRulesSkill()==381);
+            if(pet.bound)bound=pet.bar.id;
+            // Keep the ordinary HP overlay as a fallback until the native
+            // panel actually receives this demon's info at a valid anchor.
+            const bool native=bound&&panels::boundShown.load()==bound&&now<panels::boundShownAt.load()+150;
+            if(pet.bar.id&&!native&&allyCurrent.count<allyhealth::Capacity) {
+                allyCurrent.session=interactionInput.session;
+                allyCurrent.at=now;
+                allyCurrent.entries[allyCurrent.count++]=pet.bar;
+            }
+        }
+        panels::boundRequested.store(bound);
+        if(bound)panels::boundRequestedAt.store(now);
+        if(allyCurrent.Current(interactionInput.session,now)&&allyCurrent.count) {
+            AllyPainted painted;
+            if(allyPaintRequest&&!allyAtlasPending&&atlasUploads.size()<2&&allyPainter.Take(allyPaintRequest,painted)) {
+                allyPaintRequest=0;
+                if(painted.source.SameRows(allyCurrent)&&painted.source.Current(interactionInput.session,now)&&
+                   !painted.pixels.empty()&&(!allyPaintValid||!allyPainted.SameImage(allyCurrent))&&
+                   UploadShared(panelatlas::Allies,painted.pixels,&allyAtlasPending)){
+                    allyPaintValid=true;allyPainted=painted.source;allyMatchAt=painted.source.at;
+                }
+            }
+            if(allyPaintValid&&allyPainted.SameImage(allyCurrent))allyMatchAt=now;
+            else if(!allyPaintRequest&&(now>=allyPaintAt||!allyPainted.SameRows(allyCurrent))) {
+                allyPaintRequest=allyPainter.Submit(allyCurrent);allyPaintAt=now+100;
+            }
+        } else {allyPaintValid=false;allyPaintRequest=0;}
+    }
     // Quest / level-up notices: queue a card per message, paint the current one.
     {
         const auto now=GetTickCount64();
@@ -8300,41 +8354,6 @@ void Input() {
                 [&](int skill){return std::find(reach.begin(),reach.begin()+n,skill)!=reach.begin()+n;});
             interactionOutput.cooldowns=cooldownTracker.Shown(now);
         } else {cooldownTracker.Reset();interactionOutput.cooldowns={};}
-    }
-    {
-        const auto now=GetTickCount64();
-        const int mode=int(vrsettings::Read().values[settings::AllyHealthBars]);
-        allyCurrent=mode?allyhealthstate::Current(interactionInput.session,now):allyhealth::List{};
-        if(!allyCurrent.Current(interactionInput.session,now))allyCurrent={};
-        wristAllyCount=allyCurrent.count;
-        uint32_t bound=0;
-        if((mode&2)&&InspectSummon()) {
-            const auto pet=targetlock::PointedPet(interactionInput.session,now,handOutput.slot>=0?handOutput.hand:-1,AimRulesSkill()==381);
-            if(pet.bound)bound=pet.bar.id;
-            // Keep the ordinary HP overlay as a fallback until the native
-            // panel actually receives this demon's info at a valid anchor.
-            const bool native=bound&&panels::boundShown.load()==bound&&now<panels::boundShownAt.load()+150;
-            if(pet.bar.id&&!native&&allyCurrent.count<allyhealth::Capacity) {
-                allyCurrent.session=interactionInput.session;
-                allyCurrent.at=now;
-                allyCurrent.entries[allyCurrent.count++]=pet.bar;
-            }
-        }
-        panels::boundRequested.store(bound);
-        if(bound)panels::boundRequestedAt.store(now);
-        if(allyCurrent.Current(interactionInput.session,now)&&allyCurrent.count) {
-            AllyPainted painted;
-            if(allyPaintRequest&&!allyAtlasPending&&atlasUploads.size()<2&&allyPainter.Take(allyPaintRequest,painted)) {
-                allyPaintRequest=0;
-                if(painted.source.SameImage(allyCurrent)&&!painted.pixels.empty()) {
-                    allyPaintValid=UploadShared(panelatlas::Allies,painted.pixels,&allyAtlasPending);
-                    if(allyPaintValid)allyPainted=painted.source;
-                }
-            }
-            if(now>=allyPaintAt&&!allyPaintRequest&&(!allyPaintValid||!allyPainted.SameImage(allyCurrent))) {
-                allyRequested=allyCurrent;allyPaintRequest=allyPainter.Submit(allyCurrent);allyPaintAt=now+100;
-            }
-        } else {allyPaintValid=false;allyPaintRequest=0;}
     }
     if(interactionInput.active||leatherHudVitals) {   // the HUD held with the menu repaints its vitals too
         const bool snapshotFresh=interaction::Fresh(interactionInput.snapshot,interactionInput.session,interactionInput.at);
@@ -11422,7 +11441,9 @@ void EndPair() {
     XrCompositionLayerQuad companionRow{XR_TYPE_COMPOSITION_LAYER_QUAD},allyWrist{XR_TYPE_COMPOSITION_LAYER_QUAD};
     std::array<XrCompositionLayerQuad,allyhealth::Capacity> allyOverhead{};
     const int allyMode=int(vrsettings::Read().values[settings::AllyHealthBars]);
-    const bool alliesReady=sharedChain&&allyPaintValid&&allyCurrent.Current(interactionInput.session,GetTickCount64())&&allyCurrent.SameImage(allyPainted);
+    const auto allyFrameAt=GetTickCount64();
+    const bool alliesReady=sharedChain&&allyPaintValid&&allyCurrent.Current(interactionInput.session,allyFrameAt)&&
+        allyCurrent.SameRows(allyPainted)&&allyFrameAt-allyMatchAt<=1000;
     if(interactionVisible) {
         for(int h=0;h<2;++h)if(!potionModels.Ready()&&interactionOutput.Holding(h)) {
             auto pose=motionInput.hand[h];pose.q=potions::HeldRotation(pose.q);
@@ -12050,10 +12071,10 @@ void EndPair() {
         static bool reported=false;
         if(!reported){Say("Frame OpenXR: transparent quad prefix prevents Wine mixed-layer allocation overlap");reported=true;}
     }
-    // Steady places (layer_slots.h): every place keeps one size, so SteamVR never remakes its copy of one
+    // Steady places (layer_slots.h): prefer fixed sizes to avoid SteamVR remaking its copies
     // (each remake flashes across the view on SteamVR 2.19). Without the slot image, as before below.
     std::array<XrCompositionLayerQuad,layerslots::PlaceCount> slotQuads{};uint32_t standInCount=0;
-    const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&PlaceInSlots(layers,count,capacity,slotQuads,standInCount,caption,hitShown);
+    const bool slotted=steadyPlaces.load()&&!padQuads&&headSpace&&count&&(slotChain||MakeSlots())&&PlaceInSlots(layers,count,capacity,slotQuads,standInCount,hitShown);
     // Else each layer at a place whose SteamVR copy has its size, stand-ins between.
     std::array<XrCompositionLayerQuad,composition::MaxPlaces> standIns{};
     if(!slotted&&!padQuads&&headSpace&&pointerChain&&count) {
@@ -12960,7 +12981,7 @@ void Shutdown(bool preserveResolution) {
     slotImages.clear();slotContents.clear();slotLastImage=UINT32_MAX;slotClear.Reset();slotCommands.Reset();slotAllocator.Reset();slotFence=0;slotsFailed=false;slotUiRect={};slotHideRect={};slotUiChain=slotMapChain=XR_NULL_HANDLE;
     atlasUploads.clear();atlasStagingFree.clear();atlasChains.clear();interactionPaintKey=~0ull;interactionPrefetchSession=0;interactionPrefetchRevision=~0u;interactions.Reset();interactionstate::Cancel();
     interactionPaintRequest=0;interactionRequestedKey=~0ull;interactionPaintValid=false;interactionPaintContext={};interactionRequestedContext={};interactionPaintAt=0;
-    allyAtlasPending=allyPaintValid=false;allyPaintRequest=allyPaintAt=0;allyPainted={};allyRequested={};
+    allyAtlasPending=allyPaintValid=false;allyPaintRequest=allyPaintAt=allyMatchAt=0;allyPainted={};allyCurrent={};
     companionAtlasPending=companionPaintValid=false;companionPaintContext={};
     compassChain=XR_NULL_HANDLE;wristHeading.Reset();compassFrame=compassAtlasReady=false;   // staticChain, below
     gameplayChain=XR_NULL_HANDLE;

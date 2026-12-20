@@ -10,6 +10,11 @@ int main(int argc,char** argv){
     list.entries[0].health=100;list.entries[1].health=50;list.entries[2].health=0;
     assert(list.Current(1,1100)&&!list.Current(1,1101)&&!list.Current(2,100));
     assert(!list.Current(1,99));
+    auto next=list;next.entries[0].health=80;
+    assert(next.SameRows(list)&&!next.SameImage(list));
+    next.entries[0].health=0;assert(!next.SameRows(list));
+    next=list;next.entries[0].id++;assert(!next.SameRows(list));
+    next=list;next.session++;assert(!next.SameRows(list));
     std::vector<uint8_t> pixels;assert(Paint(list,pixels));
     const auto green=[&](int row,int x){return pixels[((row*RowHeight+50)*Width+x)*4+1];};
     assert(green(0,450)==175);assert(green(1,200)==175&&green(1,450)==25);assert(green(2,20)==25);
