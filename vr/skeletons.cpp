@@ -4775,6 +4775,28 @@ void HeldCollide(Input& in,Posed& posed,const Hero& hero) {
 }
 #endif
 
+#ifdef D2RVR_NATIVE_OPENXR
+// ---- Where the hero's corpse lies (steamvr/corpse_beam.h) ----
+std::atomic<bool> g_corpseWanted{false};
+SRWLOCK g_corpseLock = SRWLOCK_INIT;
+framevr::corpsebeam::Body g_corpse;   // g_corpseLock
+// A player model lying down by the corpse's place: its hips as the game posed them, in the world.
+// Read only. Not told apart by g_heroSelf: that may still be the body the hero died in.
+void FindCorpse(Posed& posed, const Hero& h) {
+    if (!g_corpseWanted.load(std::memory_order_relaxed) || h.form || h.head < 0 || size_t(h.head) >= h.bind.size()) return;
+    const int hips = h.pelvis >= 0 ? h.pelvis : h.spine;
+    if (hips < 0 || hips >= h.count) return;
+    uintptr_t matrices = 0; Mat head, middle, place; float position[3]; HeroXform at;
+    if (!Get(posed.worldPose + 4, &matrices) || !Get(matrices + uintptr_t(h.head) * 64, &head) ||
+        !framevr::corpsebeam::Lying(head.m[13], h.bind[h.head].m[13]) || !Get(matrices + uintptr_t(hips) * 64, &middle) ||
+        !ecs::CandidatePosition(posed.self, position, &at) || !PlacementOf(posed, at.entity, place.m)) return;
+    const V3 p = Through(place, Pos(middle));
+    AcquireSRWLockExclusive(&g_corpseLock);
+    g_corpse.Offer(posed.self, {place.m[12], place.m[13], place.m[14]}, {p.x, p.y, p.z});
+    ReleaseSRWLockExclusive(&g_corpseLock);
+}
+#endif
+
 void Arms(Posed& posed) {
     const uintptr_t self = posed.self;
 
@@ -4841,6 +4863,7 @@ void Arms(Posed& posed) {
 
     if (hero.count <= 0) return;
 #ifdef D2RVR_NATIVE_OPENXR
+    FindCorpse(posed,hero);
     if(PoseRemoteUpper(self,hero,playerPosition))return;
 #endif
 
@@ -5888,6 +5911,18 @@ bool ReadLocalResolved(upperbody::Resolved*out,uint32_t worldEpoch,int classId){
         now-g_resolvedAt<=150&&g_resolved.mask==15;
     if(valid)*out=g_resolved;
     ReleaseSRWLockShared(&g_resolvedLock);return valid;
+}
+#endif
+#ifdef D2RVR_NATIVE_OPENXR
+void SetCorpse(const framevr::corpsebeam::Spot& corpse) {
+    AcquireSRWLockExclusive(&g_corpseLock); g_corpse.Want(corpse); ReleaseSRWLockExclusive(&g_corpseLock);
+    g_corpseWanted.store(corpse.found, std::memory_order_relaxed);
+}
+bool CorpseMiddle(uint32_t id, float middle[3]) {
+    AcquireSRWLockShared(&g_corpseLock); const auto body = g_corpse; ReleaseSRWLockShared(&g_corpseLock);
+    if (!body.known || body.spot.id != id) return false;
+    middle[0] = body.middle.x; middle[1] = body.middle.y; middle[2] = body.middle.z;
+    return true;
 }
 #endif
 void SetRemoteUpperBodies(const RemoteUpperBody* snapshots, size_t count) {

@@ -2809,12 +2809,16 @@ the inventory (see DEVELOPMENT_SCENARIOS.md); drop them.
 
 After you die, a small, faint pillar of light stands over your corpse until you
 pick it up, so it is easy to find among monsters. It has the magenta of the
-corpse marker on the game's map, is 4 m tall (a loot beam is 12 m) and has no
-glow on the floor. With several corpses, the nearest one gets it.
+corpse marker on the game's map, is 4 m tall (a loot beam is 12 m), has a fifth
+of a loot beam's light and no glow on the floor. With several corpses, the
+nearest one gets it.
 
 Four times a second the game thread looks through the local game's player units
 for your own corpse (`vr/corpse_beam.cpp`, `steamvr/corpse_beam.h`), within 60
-cells and in the same act. The beam is drawn in the loot beams' pass, so walls
+cells and in the same act. That gives the spot you stood on when you died; the
+beam stands on the middle of the body as it is drawn (its hips, read where the
+game poses it in `vr/skeletons.cpp`), or on that spot until the body has been
+posed. The beam is drawn in the loot beams' pass, so walls
 and monsters in front hide it, and it is off while a menu is open.
 
 - Your own corpse only: in a game you host, other players' corpses get none.

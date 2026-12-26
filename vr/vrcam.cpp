@@ -13505,7 +13505,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
             SetFloats(rt, "TeleShape", teleShape, 2);
         }
         else SetBool(rt, "TeleOn", false);
-        {   // the corpse beam: the hero's own corpse on the hero's floor, faded in over 0.4 s
+        {   // the corpse beam: the middle of the hero's own corpse on the hero's floor, faded in over 0.4 s
             namespace cb = framevr::corpsebeam;
             static uint32_t shownId = 0;
             static uint64_t since = 0;
@@ -13514,8 +13514,10 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
                 if (!since || shownId != fallen.id) { shownId = fallen.id; since = now; }
                 const float upm = std::max(1.0f, ScaleHeight()) / UserEyeHeightM();   // world units per metre
                 const float floor = sv[0].hero[1], shear = framevr::coordinates::GroundShear;
-                const float pos[4] = {fallen.x * 2.0f + floor * shear - sv[0].hero[0], 0.0f,
-                                      fallen.y * 2.0f + floor * shear - sv[0].hero[2],
+                // The body's middle as drawn; until it has been posed, the corpse's place.
+                float at[3] = {fallen.x * 2.0f + floor * shear, floor, fallen.y * 2.0f + floor * shear};
+                skel::CorpseMiddle(fallen.id, at);
+                const float pos[4] = {at[0] - sv[0].hero[0], 0.0f, at[2] - sv[0].hero[2],
                                       cb::Strength * std::min(1.0f, float(now - since) / 400.0f)};
                 const float shape[2] = {cb::CoreM * upm, cb::HeightM * upm};
                 SetFloats(rt, "CorpseBeamPos", pos, 4);
@@ -14082,6 +14084,7 @@ DWORD WINAPI UpdateThread(void*) {
 #endif
         lootscan::Tick(nowMs);      // loot beams: the beam-worthy items lying near the hero
         corpsescan::Tick(nowMs, g_enabled.load() && g_inWorld.load() && vrsettings::Read().values[framevr::settings::CorpseBeam] > .5f);
+        skel::SetCorpse(corpsescan::Latest(nowMs));   // and where its body is drawn
         roomstitchvr::Tick(nowMs);  // rooms built to meet the way toward the hero: the hero's room, the hook
         deathcamera::Tick(nowMs,g_enabled.load()&&g_inWorld.load()&&gamestate::DeathMenuOpen());
         monsterimmunity::Tick(nowMs, g_enabled.load() && g_inWorld.load() && !gamestate::MenuOpen());

@@ -58,5 +58,23 @@ int main() {
     levels[self]=0;assert(!find().found);levels[self]=5;
     m.put(b+0x158,a);assert(find().id==21);                   // a chain that loops ends
     m.b.erase(game+ServerPlayerTable);assert(!find().found);  // unreadable
-    std::puts("corpse beam: own corpse, nearest, range, act, friends, death, loops and unreadable memory passed");
+
+    static_assert(CoreM==.36f&&Strength==.2f);
+    using framevr::math::Vec;
+    assert(Lying(1,6.5f)&&!Lying(6,6.5f)&&!Lying(1,0)&&!Lying(NAN,6.5f));
+    const float height=3;
+    const auto root=[&](float x,float z){return framevr::coordinates::RenderGround({x,0,z},height);};
+    Body body;assert(!body.Offer(1,root(200,400),{}));        // no corpse asked for
+    const Spot lies{true,20,100,200};
+    body.Want(lies);assert(!body.known&&Apart(lies,root(203,404))>4.99f&&Apart(lies,root(203,404))<5.01f);
+    assert(!body.Offer(1,root(200,409),Vec{1,0,1})&&!body.known);   // another body, too far off
+    assert(body.Offer(1,root(203,404),Vec{5,0,5})&&body.known&&body.middle.x==5);
+    assert(body.Offer(2,root(201,400),Vec{6,0,6})&&body.middle.x==6);    // a nearer one is the corpse's
+    assert(!body.Offer(1,root(203,404),Vec{5,0,5})&&body.middle.x==6);
+    assert(body.Offer(2,root(201,400),Vec{7,0,7})&&body.middle.x==7);    // followed while it still falls
+    assert(!body.Offer(2,root(201,400),Vec{NAN,0,7})&&body.middle.x==7);
+    body.Want(lies);assert(body.known);                       // kept while the corpse is the same
+    body.Want({true,21,100,200});assert(!body.known);         // another corpse
+    body.Offer(2,root(201,400),Vec{7,0,7});body.Want({});assert(!body.known&&!body.spot.found);
+    std::puts("corpse beam: own corpse, nearest, range, act, friends, death, loops, unreadable memory and the body's middle passed");
 }

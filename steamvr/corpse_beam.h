@@ -1,4 +1,5 @@
 #pragma once
+#include "world_coordinates.h"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -7,12 +8,13 @@
 // gear lies stands out in a room full of monsters, until you pick the corpse up. In the color of
 // the game map's corpse marker, and a third of a loot beam's height (loot_beams.h). VR Settings >
 // Interface > Loot beams > Corpse beam ([loot] corpse_beam), On by default. vr/corpse_beam.cpp finds
-// the corpse, D2R_Targeting.fxh draws the beam. This header holds the rules.
+// the corpse, vr/skeletons.cpp where its body is drawn, D2R_Targeting.fxh draws the beam. This header
+// holds the rules.
 namespace framevr::corpsebeam {
 // The map's own marker (data/hd/global/ui/automap/units.sprite, frame 2): 255, 0, 255.
 inline constexpr float Colour[3]={1.f,0.f,1.f};
-inline constexpr float HeightM=4.f,CoreM=.12f;   // a loot beam: 12 m tall, 0.18 m
-inline constexpr float Strength=.4f;             // of a loot beam's light at 100%
+inline constexpr float HeightM=4.f,CoreM=.36f;   // a loot beam: 12 m tall, 0.18 m
+inline constexpr float Strength=.2f;             // of a loot beam's light at 100%
 inline constexpr float RangeCells=60;            // as the loot beams
 // The server's player units: the unit tables' first, 128 buckets chained through +0x158.
 inline constexpr uintptr_t ServerPlayerTable=0x446*8;
@@ -24,6 +26,34 @@ inline constexpr int ActOf(int level) {
     return level<=0?0:level<40?1:level<75?2:level<103?3:level<109?4:5;
 }
 struct Spot {bool found=false;uint32_t id=0;float x=0,y=0;};   // grid cells
+
+// Where the body lies. The unit's place is the model's root, the spot the hero stood on; the death
+// animation moves the bones, so the body's middle (its hips) can lie well to one side of it.
+// The drawn body belongs to the corpse when it is a player model lying down, its root this near
+// the corpse's place (world units, about 2 m).
+inline constexpr float BodyReach=8;
+inline bool Lying(float head,float standingHead) {
+    return std::isfinite(head)&&standingHead>2&&head<standingHead*.5f;
+}
+// From the corpse's place to a model's root, across the ground (world units: two a cell).
+inline float Apart(const Spot& spot,math::Vec root) {
+    const auto at=coordinates::GridPlane(root);
+    return std::hypot(at.x-spot.x*2,at.z-spot.y*2);
+}
+// The nearest such body, kept for as long as the corpse is the same one: a corpse out of sight is
+// not posed, and does not move.
+struct Body {
+    Spot spot;bool known=false;uintptr_t self=0;float apart=0;math::Vec middle{};   // world units
+    void Want(const Spot& s) {
+        if(!s.found||s.id!=spot.id||!spot.found)*this={};
+        spot=s;
+    }
+    bool Offer(uintptr_t model,math::Vec root,math::Vec hips) {
+        const float d=spot.found?Apart(spot,root):BodyReach+1;
+        if(!(d<=BodyReach)||!std::isfinite(hips.x+hips.y+hips.z)||(known&&model!=self&&!(d<apart)))return false;
+        known=true;self=model;apart=d;middle=hips;return true;
+    }
+};
 
 // The hero's own corpse nearest the hero. A corpse is a player unit of its own, lying dead, that
 // keeps its owner's name. With no other living player in the game any corpse is the hero's.
