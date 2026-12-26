@@ -1,4 +1,4 @@
-// D2R_Targeting.fxh: the target outline, the landing circles (Teleport's sigil among them), the loot beams and Teleport's pillar, Outline().
+// D2R_Targeting.fxh: the target outline, the landing circles (Teleport's sigil among them), the loot beams, Teleport's pillar and the corpse beam, Outline().
 // A feature header of D2R_DepthFog.fx, #included by it: a pure move out of the one effect, no line changed. The headers come after the effect's own inputs and in an order where
 // every name is defined before it is used; where features interleaved in the old single file the order differs from it, which cannot change what the shader draws.
 
@@ -315,6 +315,30 @@ float3 TelePillar(float3 c, float2 uv, int eye, float3 p, float ok)
     if (UiMaskOn && !UiMaskOff) light *= saturate(tex2Dlod(GameLayerSmp, float4(uv, 0, 0)).a);
     return saturate(c + light);
 }
+// The corpse beam (vr/corpse_beam.cpp, steamvr/corpse_beam.h): a small, faint pillar over the hero's own corpse, a
+// third of a loot beam's height, steady, with no glow on the floor. vrcam: CorpseBeamPos xyz the corpse on the hero's
+// floor relative to the hero, w its strength; CorpseBeamCol the map marker's color; CorpseBeamShape core radius and
+// height in world units. Like the beams, only in front of what the eye sees and never over names, labels or chat.
+uniform bool CorpseBeamOn < hidden = true; > = false;
+uniform float4 CorpseBeamPos < hidden = true; > = float4(0.0, 0.0, 0.0, 0.0);
+uniform float3 CorpseBeamCol < hidden = true; > = float3(1.0, 0.0, 1.0);
+uniform float2 CorpseBeamShape < hidden = true; > = float2(0.56, 18.7);
+float3 CorpsePillar(float3 c, float2 uv, int eye, float3 p, float ok)
+{
+    if (CorpseBeamPos.w <= 0.0) return c;
+    float3 e, dir;
+    BeamRay(uv, eye, e, dir);
+    const float2 dxz = dir.xz;
+    const float t = dot(CorpseBeamPos.xz - e.xz, dxz) / max(dot(dxz, dxz), 1e-6);   // nearest the axis, across the ground
+    if (t <= 0.0) return c;
+    const float h = (e.y + t * dir.y - CorpseBeamPos.y) / max(CorpseBeamShape.y, 1e-3);   // 0 the floor, 1 the top
+    const float d = length(e.xz + t * dxz - CorpseBeamPos.xz) / max(CorpseBeamShape.x * lerp(1.0, 0.45, saturate(h)), 1e-3);
+    const float tSurf = ok > 0.0 ? dot(p - e, dir) / max(dot(dir, dir), 1e-6) : 1e7;
+    const float along = smoothstep(0.0, 0.03, h) * (1.0 - smoothstep(0.35, 1.0, h));
+    float a = (0.7 * exp(-d * d) + 0.3 * exp(-d * d / 6.0)) * along * smoothstep(-1.0, 0.5, tSurf - t) * CorpseBeamPos.w;
+    if (UiMaskOn && !UiMaskOff) a *= saturate(tex2Dlod(GameLayerSmp, float4(uv, 0, 0)).a);
+    return saturate(c + CorpseBeamCol * a);
+}
 // The campfire's sparks (vrcam: a click on the fire, [campfire] sparks): a burst of embers out of the
 // fire, rising, drifting and dying out over two seconds, each a small glowing streak along its flight.
 // Drawn into the picture as light (added), hidden by whatever stands nearer than the spark at that
@@ -463,10 +487,11 @@ float3 Snow(float3 c, float2 uv, int eye, float ok, float3 p)
 float3 Outline(float2 uv, int eye)
 {
     float3 c = tex2D(FogColorSmp, uv).rgb;
-    if (!OutlineOn && !RingOn && !BeamOn && !TeleOn && !SparkOn && !SnowOn) return c;
+    if (!OutlineOn && !RingOn && !BeamOn && !CorpseBeamOn && !TeleOn && !SparkOn && !SnowOn) return c;
     float ok;
     const float3 p = OutlineWorld(uv, eye, ok);
     if (BeamOn) c = Beams(c, uv, eye, p, ok);   // over the sky as well
+    if (CorpseBeamOn) c = CorpsePillar(c, uv, eye, p, ok);
     if (SparkOn) c = Sparks(c, uv, eye, ok, p);   // over the sky as well
     if (SnowOn) c = Snow(c, uv, eye, ok, p);   // over the sky as well
     if (TeleOn) c = TelePillar(c, uv, eye, p, ok);
