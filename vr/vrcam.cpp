@@ -180,6 +180,7 @@ namespace gamestate {bool RunOnUi(D2RL::Threads::Callback callback);}
 #include "target_lock.h"
 #include "bow.h"
 #include "loot_beam_scan.h"
+#include "corpse_beam.h"
 #include "../steamvr/client_attack_timing.h"
 
 #include "monster_immunity.h"
@@ -12151,6 +12152,10 @@ bool RingWanted() {
 bool BeamWanted() {
     return g_enabled.load() && g_inWorld.load() && !gamestate::MenuOpen() && lootscan::Latest(GetTickCount64()).count > 0;
 }
+// The corpse beam (same pass): while the hero's own corpse lies near.
+bool CorpseBeamWanted() {
+    return g_enabled.load() && g_inWorld.load() && !gamestate::MenuOpen() && corpsescan::Latest(GetTickCount64()).found;
+}
 
 // Teleport's arc (D2R_TeleportArc.fxh; teleport_arc.h): while the Sorceress aims Teleport with the controller.
 bool TeleportArcWanted() {
@@ -12405,7 +12410,7 @@ void OnFinishEffects(reshade::api::effect_runtime* rt, reshade::api::command_lis
     // Off while a menu is open: the fog lies over the whole picture, the
     // inventory and trade panels included, and darkened them.
     const bool campfireNight = g_campfire.load() && !g_frontend3d.load() && !g_set.campfireEffects.load() && g_set.campfireNight.load() && FogWanted();
-    const bool want = campfireNight || CampfireSky() || !(g_campfire.load() && !g_set.campfireEffects.load()) && (FogWanted() || g_skyPalette.load() >= 0 || g_arcaneSky.load() || CeilWanted() || HudWanted() || StampWanted() || hud::PictureWanted() || TableKeyWanted() || PhantomWanted() || BoneAxesWanted() || ShieldDebugWanted() || OutlineWanted() || RingWanted() || BeamWanted() || HeroLightWanted() || ImmunityWanted() || TeleportArcWanted());
+    const bool want = campfireNight || CampfireSky() || !(g_campfire.load() && !g_set.campfireEffects.load()) && (FogWanted() || g_skyPalette.load() >= 0 || g_arcaneSky.load() || CeilWanted() || HudWanted() || StampWanted() || hud::PictureWanted() || TableKeyWanted() || PhantomWanted() || BoneAxesWanted() || ShieldDebugWanted() || OutlineWanted() || RingWanted() || BeamWanted() || CorpseBeamWanted() || HeroLightWanted() || ImmunityWanted() || TeleportArcWanted());
     // The toolbar and the map are taken out of the game's picture to be drawn
     // back at their own size only while this effect runs, and is new enough to.
     {
@@ -12756,7 +12761,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
         // the eyes go by turns, a frame each - every other picture had no depth, and no night).
         const bool campfireNight=g_campfire.load()&&!g_frontend3d.load()&&!g_set.campfireEffects.load()&&g_set.campfireNight.load()&&FogWanted();
         const bool ownDepth=g_enabled.load()&&g_inWorld.load()&&(framevr::Active()||campfireNight||CampfireSky())&&
-            (FogWanted()||g_set.skyOn.load()||g_arcaneSky.load()||CeilWanted()||TableKeyWanted()||OutlineWanted()||RingWanted()||BeamWanted()||ImmunityWanted());
+            (FogWanted()||g_set.skyOn.load()||g_arcaneSky.load()||CeilWanted()||TableKeyWanted()||OutlineWanted()||RingWanted()||BeamWanted()||CorpseBeamWanted()||ImmunityWanted());
         const bool turnDepth=g_enabled.load()&&g_inWorld.load()&&framevr::Active()&&(framevr::TurnDepthWanted()||framevr::IceArmorDepthWanted()||framevr::WeaponBloodDepthWanted());
         framevr::scenedepth::Bind(rt,cl,ownDepth,turnDepth,stereoreplay::RightEffects(),s);
         SetBool(rt,"OwnDepth",ownDepth);
@@ -13363,6 +13368,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
         const bool rings = RingWanted() && view;
         const auto loot = lootscan::Latest(GetTickCount64());
         const bool beams = BeamWanted() && view && loot.count > 0;   // the same snapshot as the beams drawn
+        const auto fallen = view && CorpseBeamWanted() ? corpsescan::Latest(GetTickCount64()) : framevr::corpsebeam::Spot{};
         const auto corpseId=view&&mobaim::PetAim()&&TargetHighlightOn()?mobaim::outlinedCorpse.load():0;
         const auto corpse=corpseId?targetlock::PointedCorpse(gamestate::LocalPlayer(),GetTickCount64()):targetlock::CorpsePick{};
         const bool outlineBody=corpseId&&corpse.id==corpseId;
@@ -13380,6 +13386,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
         SetBool(rt, "OutlineOn", count > 0 || outlineBody);
         SetBool(rt, "RingOn", rings);
         SetBool(rt, "BeamOn", beams);
+        SetBool(rt, "CorpseBeamOn", fallen.found);
         const auto immunity = monsterimmunity::Latest(GetTickCount64());
         const bool immunityOn = ImmunityWanted() && view && immunity.count > 0;
         SetBool(rt, "ImmunityOn", immunityOn);
@@ -13423,7 +13430,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
             SetFloats(rt, "ArcShape", arcShape, 4);
         }
         float mob[2][4] = {};
-        if (count > 0 || outlineBody || rings || beams || immunityOn) {
+        if (count > 0 || outlineBody || rings || beams || fallen.found || immunityOn) {
             for (int e = 0; e < 2; ++e) {
                 const SkyView& s = sv[e].axes_ok && sv[e].proj_ok ? sv[e] : sv[0];
                 char n[16];
@@ -13498,6 +13505,25 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
             SetFloats(rt, "TeleShape", teleShape, 2);
         }
         else SetBool(rt, "TeleOn", false);
+        {   // the corpse beam: the hero's own corpse on the hero's floor, faded in over 0.4 s
+            namespace cb = framevr::corpsebeam;
+            static uint32_t shownId = 0;
+            static uint64_t since = 0;
+            if (fallen.found) {
+                const uint64_t now = GetTickCount64();
+                if (!since || shownId != fallen.id) { shownId = fallen.id; since = now; }
+                const float upm = std::max(1.0f, ScaleHeight()) / UserEyeHeightM();   // world units per metre
+                const float floor = sv[0].hero[1], shear = framevr::coordinates::GroundShear;
+                const float pos[4] = {fallen.x * 2.0f + floor * shear - sv[0].hero[0], 0.0f,
+                                      fallen.y * 2.0f + floor * shear - sv[0].hero[2],
+                                      cb::Strength * std::min(1.0f, float(now - since) / 400.0f)};
+                const float shape[2] = {cb::CoreM * upm, cb::HeightM * upm};
+                SetFloats(rt, "CorpseBeamPos", pos, 4);
+                SetFloats(rt, "CorpseBeamCol", cb::Colour, 3);
+                SetFloats(rt, "CorpseBeamShape", shape, 2);
+            }
+            else since = 0;
+        }
         if (beams) {   // loot beams: each item's cell on the hero's floor, in its label colour
             namespace lb = framevr::lootbeams;
             const float upm = std::max(1.0f, ScaleHeight()) / UserEyeHeightM();   // world units per metre
@@ -14055,6 +14081,7 @@ DWORD WINAPI UpdateThread(void*) {
         talkstop::Tick(nowMs);      // how far the hero goes after a conversation opens (log)
 #endif
         lootscan::Tick(nowMs);      // loot beams: the beam-worthy items lying near the hero
+        corpsescan::Tick(nowMs, g_enabled.load() && g_inWorld.load() && vrsettings::Read().values[framevr::settings::CorpseBeam] > .5f);
         roomstitchvr::Tick(nowMs);  // rooms built to meet the way toward the hero: the hero's room, the hook
         deathcamera::Tick(nowMs,g_enabled.load()&&g_inWorld.load()&&gamestate::DeathMenuOpen());
         monsterimmunity::Tick(nowMs, g_enabled.load() && g_inWorld.load() && !gamestate::MenuOpen());
@@ -14540,6 +14567,7 @@ D2RL_PLUGIN_EXPORT bool D2RLoaderLoadPlugin(const PluginContext* ctx) noexcept {
         wanted.highRune = std::clamp(int(IniF(L"loot", L"rune_min", float(framevr::lootbeams::DefaultHighRune))),
                                      framevr::lootbeams::FirstRune, framevr::lootbeams::LastRune + 1);   // 34 = no runes
         lootscan::Init(ctx, IniB(L"loot", L"beams", true), wanted);
+        corpsescan::Init(ctx);
         monsterimmunity::Init(ctx);
         deathcamera::Init(ctx);
     }
@@ -14563,6 +14591,7 @@ D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
     targetlock::Stop();
     melee::StopNetwork();
     lootscan::Stop();
+    corpsescan::Stop();
 
     enemysight::Shutdown();
     companionai::Shutdown();

@@ -671,7 +671,7 @@ sets the page's rows back to their defaults, with **Undo reset** for 6 seconds.
 | Interface > Wrist | Life and mana location and tilt, skill cooldowns between the orbs, map and compass location, map view (Isometric, Top-down, Full map or Full top-down), turning the map with you, buffs and companions |
 | Interface > Menus | Menu distance with **Hold menu** beside it (Leather by default: the tabbed menu on a hide in your left hand; Menu only: no hide; Off) and item details delay |
 | Interface > Labels | Loot name size with **Loot pick** beside it and health bars |
-| Interface > Loot beams | Rarity, rune, magic-find and base filters, including tiers and Runewords only |
+| Interface > Loot beams | Rarity, rune, magic-find and base filters, including tiers and Runewords only, and the **Corpse beam** (On by default) |
 | Interface > Outlines | The aimed monster's outline: its strength, which hands show it, and each hand's outline color (By range or one color, shown as a swatch) |
 | Interface > Warnings | The low life and mana alert, heartbeat, blood on the visor and wiping it, and Arcane Decay's low mana warning with its fade, starting level and strength |
 | Graphics > Performance | Eyes drawn per frame (Both / One by turns, One by turns by default), render resolution (Headset size by default), lower detail at edges (Off / Fixed / Eye tracked) and its edge detail reduction, terrain and scenery distances with **Big objects** beside Scenery distance (600 by default). Under them, the readout: the actual VR source size, a Defer GPU wait button while frames wait for the GPU, warnings while the game's Vertical Sync is on or its anti-aliasing is not FXAA, each second's frame rate and where the frame's time goes, whether the CPU's part fits the headset's frame, and the game's own graphics options |
@@ -2804,6 +2804,25 @@ the inventory (see DEVELOPMENT_SCENARIOS.md); drop them.
 | `beams_brightness` | `100` | The VR Settings slider, `10` to `100` (%). |
 | `beams` | `1` | `0` = no loot beams at all (read at start; not in the menu). |
 | `beams_runes` | `1` | 0 = Off, 1 = High (chosen rune through Zod), 2 = All (El through Zod). Choose in Loot beams > Filter. |
+
+## Corpse beam
+
+After you die, a small, faint pillar of light stands over your corpse until you
+pick it up, so it is easy to find among monsters. It has the magenta of the
+corpse marker on the game's map, is 4 m tall (a loot beam is 12 m) and has no
+glow on the floor. With several corpses, the nearest one gets it.
+
+Four times a second the game thread looks through the local game's player units
+for your own corpse (`vr/corpse_beam.cpp`, `steamvr/corpse_beam.h`), within 60
+cells and in the same act. The beam is drawn in the loot beams' pass, so walls
+and monsters in front hide it, and it is off while a menu is open.
+
+- Your own corpse only: in a game you host, other players' corpses get none.
+- Local games only (offline, or the game you host). A joined TCP/IP game shows
+  none.
+
+**VR Settings > Interface > Loot beams > Corpse beam** turns it off
+(`[loot] corpse_beam`, `1` by default, the same for every character).
 
 ## Aim with your eyes
 

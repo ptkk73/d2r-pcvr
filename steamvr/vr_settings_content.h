@@ -840,6 +840,8 @@ inline constexpr Override Overrides[]={
      .help="Claws. White/gray or blue quality. Works while playing any class.",.inFilter=true},
     {.id="loot.beams_class_warlock",.page=View::LootBeams,.section="Loot beams",.kind=RowKind::Toggle,.label="Warlock",
      .help="Grimoires. White/gray or blue quality. Works while playing any class.",.inFilter=true},
+    {.id="loot.corpse_beam",.page=View::LootBeams,.section="Loot beams",.kind=RowKind::Toggle,.label="Corpse beam",
+     .help="A small, faint beam over your own corpse, in the color of its map marker, until you pick it up. The same for every character."},
 
     // Outlines: Monster outline
     {.id="gameplay.target_outline_pct",.page=View::Outlines,.section="Monster outline",.kind=RowKind::Slider,.label="Monster outline",

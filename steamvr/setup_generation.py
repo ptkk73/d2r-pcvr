@@ -6,8 +6,8 @@ folder is behind; dev_sync.py (Sync-Dev.cmd) checks a developer's game folder an
 Bump it, in both files, whenever Setup installs or changes anything the DLL alone does not carry.
 """
 
-CURRENT = 6
-NEEDS = 'Native wrist and overhead ally health bar artwork'
+CURRENT = 7
+NEEDS = 'The corpse beam shader'
 KEY = 'setup_generation'
 
 
