@@ -51,7 +51,7 @@ static const float4 BeamShape=float4(0.7,56,2.8,1);
 static const float BeamFloorTol=0.6, Timer=0;
 #define CorpseBeamPos samples[fixture].corpse
 static const float3 CorpseBeamCol=float3(1,0,1);
-static const float2 CorpseBeamShape=float2(0.56,18.7);
+static const float2 CorpseBeamShape=float2(1.68,18.7);
 #define UiMaskOn (samples[fixture].view.w > 0)
 static const bool UiMaskOff=false;
 #define GameLayerSmp 0
@@ -94,10 +94,10 @@ int main(int argc,char** argv) {try {
     s={};s.view={0,-.2f,10,0};s.beam[3]=.5f;add("10 half strength floor glow",s);
     s={};s.view={0,0,-1,1};add("11 a label over the beam",s);
     s={};s.view={0,-.2f,10,.5f};add("12 half a label over the floor glow",s);
-    Samples dead;dead.beam[3]=0;dead.corpse={0,-2,-10,.4f};   // the corpse beam alone
+    Samples dead;dead.beam[3]=0;dead.corpse={0,-2,-10,.2f};   // the corpse beam alone
     s=dead;add("13 the corpse beam, sky behind",s);
     s.view[2]=5;add("14 a wall in front of the corpse beam",s);
-    s=dead;s.view={.5f,0,-1,0};add("15 looking well beside the corpse beam",s);
+    s=dead;s.view={.9f,0,-1,0};add("15 looking well beside the corpse beam",s);
     s=dead;s.corpse[1]=-25;add("16 above the corpse beam's top",s);
     s={};s.beam[1]=-25;add("17 a loot beam at that height",s);
     s=dead;s.corpse[2]=10;add("18 the corpse behind the eye",s);
@@ -157,8 +157,8 @@ int main(int argc,char** argv) {try {
     unchanged(11);                                                    // the game's interface stays readable
     expect(std::abs(gain(12,0)*2-gain(5,0))<.01f,12,"half covered, half the light");
     // The corpse beam: the map marker's magenta, fainter and shorter than a loot beam.
-    expect(gain(13,0)>.2f&&std::abs(gain(13,0)-gain(13,2))<.0005f&&std::abs(gain(13,1))<.0005f,13,"a magenta beam over the corpse");
-    expect(gain(13,0)<gain(0,0)*.7f,13,"fainter than a loot beam");
+    expect(gain(13,0)>.15f&&std::abs(gain(13,0)-gain(13,2))<.0005f&&std::abs(gain(13,1))<.0005f,13,"a magenta beam over the corpse");
+    expect(gain(13,0)<gain(0,0)*.35f,13,"far fainter than a loot beam");
     unchanged(14);unchanged(16);unchanged(18);unchanged(19);
     expect(gain(15,0)<.01f&&gain(15,2)<.01f,15,"no light far beside the corpse beam");
     expect(gain(17,0)>.3f,17,"a loot beam still shows where the corpse beam has ended");

@@ -51,7 +51,7 @@ void Tick(uint64_t now,bool wanted) {
 beam::Spot Latest(uint64_t now,uint64_t maxAgeMs) {
     if(!active.load())return {};
     std::lock_guard lock(mutex);
-    return shownAt&&now>=shownAt&&now-shownAt<=maxAgeMs?shown:beam::Spot{};
+    return shownAt&&now<=shownAt+maxAgeMs?shown:beam::Spot{};   // now may be a tick older than the scan
 }
 void Stop() {active.store(false);std::lock_guard lock(mutex);shown={};shownAt=0;}
 }
