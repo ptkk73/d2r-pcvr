@@ -12866,7 +12866,15 @@ void OnReshadePresent(reshade::api::effect_runtime* rt) {
 #endif
         if (!pairtime::g_drawThread.load()) pairtime::g_drawThread.store(GetCurrentThreadId());
 #ifdef D2RVR_NATIVE_OPENXR
-        LogF("vrcam: %.1f presents/s; thread utilization sampled asynchronously",n*1e6/(t-since));
+        {   // the edge culling level this frame rate was drawn at: each level's rate from one run
+            static uint32_t changes=0;const auto edges=framevr::EdgeCullingNow();
+            char culling[224]="";
+            if(edges.level||edges.changes!=changes)
+                snprintf(culling,sizeof culling,"; edge culling level %d%s, %.1f%% of the pixels culled (%u draws clipped, corners marked %u times)",
+                    edges.level,edges.changes!=changes?" (changed during the sample)":"",100*edges.culled,f.edgeClippedDraws,f.cornersMarked);
+            changes=edges.changes;
+            LogF("vrcam: %.1f presents/s; thread utilization sampled asynchronously%s",n*1e6/(t-since),culling);
+        }
         request=pairtime::threadStats.Submit(pairtime::g_drawThread.load());
 #else
         LogF("vrcam: %.1f presents/s; the game's busiest threads, %% of a core (present thread %lu): %s",
@@ -13039,6 +13047,12 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
             if (!eyes) edge[2] = framevr::SkyEdgeFull;
             SetFloats(rt, e ? "SkyEdge1" : "SkyEdge0", edge, 4);
         }
+    }
+    for (int e = 0; e < 2; ++e) {   // [render] experimental_edge_culling: the eye's drawn area (DrawnArea0/1, DrawnCorner0/1)
+        float area[4] = {0.0f, 0.0f, 1.0f, 1.0f}, corner = 0.0f;
+        if (framevr::Active()) framevr::foveation::DrawnAreaOf(AfrOn() ? e : eye, area, corner);
+        SetFloats(rt, e ? "DrawnArea1" : "DrawnArea0", area, 4);
+        SetFloat(rt, e ? "DrawnCorner1" : "DrawnCorner0", corner);
     }
 #endif
     if (g_campfire.load() && !g_set.campfireEffects.load()) {   // the campfire's night: black fog, nothing else of the sky
