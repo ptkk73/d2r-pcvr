@@ -56,13 +56,16 @@ that time went is not measured. The shader's blood cost about 0.3 ms an eye
 (GPU timer) before it grew with every bit of life lost. A pixel looks at one column of each set
 of runs, and leaves early where there is none. The pool's noise is worked out only near
 the rim and the finger streaks' only while a wipe shows. Counted in the shader's hashes a pixel, at most: 20 before;
-now 12 inside and 20 at the rim. Log: `Frame visor tint: ... drawn`.
+now 12 inside and 20 at the rim. All of it is soft, so where the card has variable rate
+shading it is worked out once for each 2x2 pixels, a quarter of the work; other cards work
+it out for every pixel. Log: `Frame visor tint: ... drawn`.
 
-Below 15% life the whole picture loses color, in the same pass (`TintFadePS`). Color cannot
+Below 15% life the whole picture loses color, just before the blood goes over it (`FadePS`; in one draw with
+it, `TintFadePS`, on a card without variable rate shading). Color cannot
 be taken out by blending, so the eye is put together in a texture instead of its headset
 image (`FadeCanvas`: the game's picture, then the hands' elements, wards and belt potions)
-and the pass draws it into the image, faded, with the blood over it. No picture is copied
-twice for it; the pass then covers every pixel and reads one texel. Above 15% the eye goes
+and is drawn from there into the image, faded, at every pixel, with the blood over it. No picture is copied
+twice for it; the fade covers every pixel and reads one texel. Above 15% the eye goes
 straight into its image as before. The texture, one eye's size and shared by both eyes, is
 made the first time it is needed.
 

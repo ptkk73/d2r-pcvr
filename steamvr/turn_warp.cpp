@@ -1,5 +1,6 @@
 #include "turn_warp.h"
 #include "dxgi_views.h"
+#include "vrs_compat.h"
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <climits>
@@ -82,6 +83,7 @@ float4 Layer(Pixel p):SV_Target {
 // guard strain shadow, low life's blood running down and the hit direction glows,
 // each over the ones before. All computed: no texture. Blended as dest * a + rgb.
 // TintFadePS: the same over the picture it reads, that one's colour faded first.
+// FadePS: that picture faded alone, where TintPS follows at the coarse rate.
 constexpr char TintShader[]=R"(
 cbuffer VisorTint : register(b0) {
     float4 amount;   // x: how much blood, 0..1; y: the blue's opacity; z: 1 with both; w: 1 for a linear target
@@ -183,13 +185,17 @@ float3 Stored(float3 c){return amount.w>0?lerp(c/12.92,pow((c+.055)/1.055,2.4),s
 // Every pixel of the finished picture alike: things, flames, spells, sky. Its saturation goes by the same share whatever
 // the color, its brightness stays. Mixed with its gray instead, a pure blue or orange flame kept far more of its color
 // than the ground: that gray is dark beside it.
-float4 TintFadePS(Pixel p):SV_Target {
+float4 Faded(Pixel p) {
     const float4 seen=picture.Load(int3(p.position.xy,0));
     const float3 c=Shown(seen.rgb),weights=float3(.299,.587,.114);
     float3 faded=lerp(c,max(c.r,max(c.g,c.b)).xxx,hits[1].w);
     faded*=dot(c,weights)/max(dot(faded,weights),1e-5);
-    const float4 over=Tint(p.uv);
-    return float4(Stored(faded)*over.a+over.rgb,seen.a);
+    return float4(Stored(faded),seen.a);
+}
+float4 FadePS(Pixel p):SV_Target {return Faded(p);}
+float4 TintFadePS(Pixel p):SV_Target {
+    const float4 under=Faded(p),over=Tint(p.uv);
+    return float4(under.rgb*over.a+over.rgb,under.a);
 }
 )";
 // Rasterize the held mesh and reject obscured fragments. Both eyes use the same
@@ -591,6 +597,7 @@ struct Compiled {
     bool compiler=false;
     std::vector<uint8_t> vs,ps,layer,look,tint,tintFade,shock,bloodVs,blood,depthVs,depthPs,nearVs,nearReduce,nearSpread,effectsReduce,holeVs,holePs,rimVs,rimPs;
     std::string errors,depthErrors,nearErrors,effectsErrors,holeErrors,rimErrors;   // the first failure's messages of each group
+    std::vector<uint8_t> fadeOnly;
 };
 const Compiled& Shaders() {
     static std::once_flag once;static Compiled c;
@@ -606,6 +613,7 @@ const Compiled& Shaders() {
                 }
                 if(errors&&errors->empty()&&messages)*errors=static_cast<const char*>(messages->GetBufferPointer());
             };
+            build(TintShader,sizeof(TintShader)-1,"visor-tint","FadePS","ps_5_0",c.fadeOnly,nullptr);
             build(Shader,sizeof(Shader)-1,"turn-warp","VS","vs_5_0",c.vs,&c.errors);
             build(Shader,sizeof(Shader)-1,"turn-warp","PS","ps_5_0",c.ps,&c.errors);
             build(Shader,sizeof(Shader)-1,"turn-warp","Layer","ps_5_0",c.layer,nullptr);
@@ -694,6 +702,13 @@ bool TurnWarp::Initialize(ID3D12Device* device,DXGI_FORMAT targetFormat,void (*l
     if(tintPipeline&&!shaders.tintFade.empty()) {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC fade=state;fade.PS=Code(shaders.tintFade);
         if(FAILED(device->CreateGraphicsPipelineState(&fade,IID_PPV_ARGS(&fadePipeline))))fadePipeline.Reset();
+    }
+    // Soft all over, so the rim is worked out once for each 2x2 pixels where the card can (any VRS tier): Tint.
+    vrs::Features rates{};
+    coarse=SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6,&rates,sizeof rates))&&rates.tier>=1;
+    if(fadePipeline&&!shaders.fadeOnly.empty()) {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC fade=state;fade.PS=Code(shaders.fadeOnly);
+        if(FAILED(device->CreateGraphicsPipelineState(&fade,IID_PPV_ARGS(&fadeOnlyPipeline))))fadeOnlyPipeline.Reset();
     }
     // The death screen's look is optional too: without it the death screen is as the game draws it.
     if(!shaders.look.empty()) {
@@ -1229,8 +1244,19 @@ bool TurnWarp::Tint(ID3D12Device* device,ID3D12GraphicsCommandList* list,ID3D12R
     list->OMSetRenderTargets(1,&handle,FALSE,nullptr);
     const D3D12_VIEWPORT viewport{0,0,float(t.Width),float(t.Height),0,1};const D3D12_RECT rect{0,0,LONG(t.Width),LONG(t.Height)};
     list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&rect);
-    list->SetPipelineState(picture?fadePipeline.Get():tintPipeline.Get());
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);list->DrawInstanced(3,1,0,0);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    // At the coarse rate the picture itself must stay sharp: it is faded at the full one first, the rim then blended over.
+    ComPtr<vrs::CommandList5> rates;
+    if(coarse&&(!picture||fadeOnlyPipeline)&&
+       SUCCEEDED(list->QueryInterface(vrs::commandList5Id,reinterpret_cast<void**>(rates.GetAddressOf())))) {
+        if(picture){list->SetPipelineState(fadeOnlyPipeline.Get());list->DrawInstanced(3,1,0,0);}
+        list->SetPipelineState(tintPipeline.Get());
+        rates->RSSetShadingRate(vrs::Rate::quarter,nullptr);
+        list->DrawInstanced(3,1,0,0);
+        rates->RSSetShadingRate(vrs::Rate::full,nullptr);
+        return true;
+    }
+    list->SetPipelineState(picture?fadePipeline.Get():tintPipeline.Get());list->DrawInstanced(3,1,0,0);
     return true;
 }
 unsigned TurnWarp::Blood(ID3D12Device* device,ID3D12GraphicsCommandList* list,ID3D12Resource* depth,
