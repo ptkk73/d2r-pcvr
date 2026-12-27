@@ -315,13 +315,83 @@ float3 DepthFogWorld(float4 pos, float2 uv, int eye)
     }
     return lerp(litColour, fogColour, t);
 }
-// The interface keeps its own colour: the fog and the sky only where the layer lets the world through.
-float3 DepthFog(float4 pos, float2 uv, int eye)
+// DepthAt for the pass below: only the depth in use is read, not both and one of them dropped.
+float DepthOpen(float2 duv)
 {
-    const float3 fogged = DepthFogWorld(pos, uv, eye);
+    const float4 c = float4(duv * DepthScale, 0, 0);
+    float d = 0.0;
+    [branch] if (OwnDepth) d = tex2Dlod(FogDepthSmp, c).x;
+    else d = tex2Dlod(FogDepthRsSmp, c).x;
+    return d;
+}
+// DepthFogWorld for the open: the same picture, without what only a dungeon or the menu scenes use - the shader's
+// ceiling, the lights, the wisps and the main menu's edge work, most of that shader's length. vrcam runs it in the
+// Open size of the effect (steamvr/effect_passes.h) while none of those is on. A change to the sky, the void or the
+// fog in DepthFogWorld belongs here too: depth_fog_test holds the two against each other.
+// Without a sky it draws the plain fog, as DepthFogWorld does: the frame a sky goes off is still drawn at this size.
+float3 DepthFogOpen(float4 pos, float2 uv, int eye)
+{
+    const float3 colour = tex2D(FogColorSmp, uv).rgb;
+    if (DepthWidth() < 16) return colour;
+    const float2 duv = UpsideDown ? float2(uv.x, 1.0 - uv.y) : uv;
+    const float2 px = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+    const float d = DepthOpen(duv);
+    const float d1 = DepthOpen(duv + float2(px.x, 0));
+    const float d2 = DepthOpen(duv - float2(px.x, 0));
+    const float d3 = DepthOpen(duv + float2(0, px.y));
+    const float d4 = DepthOpen(duv - float2(0, px.y));
+    const float dNear = max(max(d, d1), max(max(d2, d3), d4));
+
+    bool rim = false;
+    if (dNear > 1e-6 && d <= 1e-6 && SkyOverRims)
+        rim = (d1 > 1e-6 ? 1 : 0) + (d2 > 1e-6 ? 1 : 0) + (d3 > 1e-6 ? 1 : 0) + (d4 > 1e-6 ? 1 : 0) <= 2;
+    [branch] if (SkyOn && (dNear <= 1e-6 || rim)) {
+        const float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        const float4 sp = eye == 0 ? SkyProj0 : SkyProj1;
+        const float3 v = float3((ndc.x + sp.z) / sp.x, (ndc.y + sp.w) / sp.y, -1.0);
+        const float3 dir = eye == 0 ? normalize(v.x * CamRight0 + v.y * CamUp0 + v.z * CamBack0)
+                                    : normalize(v.x * CamRight1 + v.y * CamUp1 + v.z * CamBack1);
+        const float dither = (Hash(pos.xy) - 0.5) / 255.0;
+        float3 sky = SkyAt(pos.xy, dir, eye);
+        if (FogOn && FogFixed) sky = lerp(sky, FogColor, 1.0 - smoothstep(-0.03, 0.2, dir.y));
+        const float luma = dot(colour, float3(0.2126, 0.7152, 0.0722));
+        const float k = rim ? 1.0 - smoothstep(0.15, 0.35, luma) : 1.0 - smoothstep(0.03, 0.08, luma);
+        const bool hud = uv.y >= HudTop && tex2Dlod(HudMaskSmp, float4(uv, 0, 0)).r > 0.0;
+        if (hud) return lerp(colour, sky + dither, k);
+        float tf = 0.0;
+        [branch] if (FogOn && k < 0.999) tf = ParticleFog(uv, duv, eye);
+        return sky + dither + colour * ((1.0 - k) * (1.0 - tf));
+    }
+    if (!FogOn) return colour;
+
+    const float dFar = min(min(d > 0.0 ? d : dNear, d1 > 0.0 ? d1 : dNear),
+                           min(min(d2 > 0.0 ? d2 : dNear, d3 > 0.0 ? d3 : dNear),
+                               d4 > 0.0 ? d4 : dNear));
+    const float t0 = FogAmount(dFar, FogSlant(uv, eye));
+    if (!SkyOn && dNear <= 1e-6) return ShowDistance ? float3(0.0, 0.0, 0.0) : FogColor * t0 + colour;
+    float t = t0;
+    if (FogBlur >= 0.5) {
+        float sum = 0.0, wsum = 0.0;
+        [unroll] for (int y = -1; y <= 1; ++y)
+            [unroll] for (int x = -1; x <= 1; ++x) {
+                const float2 tap = float2(x, y) * px * FogBlur;
+                const float ts = FogAmount(DepthOpen(duv + tap), FogSlant(uv + float2(tap.x, UpsideDown ? -tap.y : tap.y), eye));
+                const float w = 1.0 - saturate(abs(ts - t0) * 4.0);
+                sum += ts * w; wsum += w;
+            }
+        t = (sum + t0) / (wsum + 1.0);
+    }
+    if (ShowDistance) return t.xxx;
+    return lerp(colour, FogColor, t);
+}
+// The interface keeps its own colour: the fog and the sky only where the layer lets the world through.
+float3 UnderInterface(float3 fogged, float2 uv)
+{
     [branch] if (!UiMaskOn || UiMaskOff) return fogged;
     const float ui = 1.0 - saturate(tex2Dlod(GameLayerSmp, float4(uv, 0, 0)).a);
     return lerp(fogged, tex2D(FogColorSmp, uv).rgb, ui);
 }
-float3 PS_DepthFog(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return DepthFog(pos, uv, 0); }
-float3 PS_DepthFogR(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return DepthFog(pos, uv, 1); }
+float3 PS_DepthFog(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return UnderInterface(DepthFogWorld(pos, uv, 0), uv); }
+float3 PS_DepthFogR(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return UnderInterface(DepthFogWorld(pos, uv, 1), uv); }
+float3 PS_DepthFogOpen(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return UnderInterface(DepthFogOpen(pos, uv, 0), uv); }
+float3 PS_DepthFogOpenR(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return UnderInterface(DepthFogOpen(pos, uv, 1), uv); }

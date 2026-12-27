@@ -12023,7 +12023,7 @@ bool g_registered = false;
 // present, and with a pair per game frame the right eye's present wrote it
 // before the GPU had run the left eye's effect - the left eye drew the right
 // eye's sky. A technique's state is read when its commands are recorded.
-// In three sizes (steamvr/effect_passes.h): [size][eye], exactly one of the six on while the effect runs - the
+// In four sizes (steamvr/effect_passes.h): [size][eye], exactly one of the eight on while the effect runs - the
 // smallest that draws everything wanted. [Full] is the pair the effect always had; an older .fx has only it.
 namespace fxp = framevr::effectpasses;
 reshade::api::effect_technique g_tech[fxp::SizeCount][2]{};
@@ -12575,7 +12575,7 @@ void OnFinishEffects(reshade::api::effect_runtime* rt, reshade::api::command_lis
     // one without the smaller sizes keeps the full one.
     const bool pair = g_tech[fxp::Full][1].handle != 0;
     const auto have = [&](fxp::Size s) { return g_tech[s][0].handle && (g_tech[s][1].handle || !pair); };
-    const fxp::Size size = fxp::Available(fxp::SizeFor(uses), have(fxp::Lean), have(fxp::Mask));
+    const fxp::Size size = fxp::Available(fxp::SizeFor(uses), have(fxp::Lean), have(fxp::Mask), have(fxp::Open));
     // The campfire's night alone: one technique for both eyes (it reads the depth alone).
     const int next = campfireNight ? 0 : AfrOn() && pair ? g_fxEye ^ 1 : 0;
     // the next frame's first: the effect never has none on in between
@@ -12587,9 +12587,12 @@ void OnFinishEffects(reshade::api::effect_runtime* rt, reshade::api::command_lis
         }
     if (want) {   // once, and at each change: what runs
         static uint32_t told = ~0u;
+        static ULONGLONG toldAt = 0;
         const uint32_t now = uint32_t(size) << 16 | uses;
-        if (now != told) {
-            told = now;
+        // The Open size comes and goes with a torch or a spell's light: told every 10 s at most.
+        const bool lightsOnly = !((now ^ told) & 0xFFFFu & ~uint32_t(fxp::OpenAir));
+        if (now != told && (!lightsOnly || GetTickCount64() - toldAt > 10000)) {
+            told = now; toldAt = GetTickCount64();
             char names[200];
             fxp::Describe(uses, names, sizeof names);
             LogF("Frame effects: optional passes on: %s; %d passes per eye (was %d)%s", names, fxp::Passes[size], fxp::PassesBefore,
@@ -12974,6 +12977,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
         ReleaseSRWLockShared(&g_tableBgLock);
         SetFloats(rt, "TableBackground", bg, 3);
     }
+    bool fogFixed = false;
     {   // the act's own fog colour; without one the fog takes the sky's horizon, or stays dark
         static const float kDark[3] = {0.02f, 0.02f, 0.025f};
         SkyAct fa{};
@@ -12987,7 +12991,8 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
             const float m = DayNightMul();
             for (float& f : fa.fog) f *= m;
         }
-        SetBool(rt, "FogFixed", fa.fogSet);
+        fogFixed = fa.fogSet;
+        SetBool(rt, "FogFixed", fogFixed);
         SetFloats(rt, "FogColor", fa.fogSet ? fa.fog : kDark, 3);
     }
     const int pal = g_skyPalette.load();
@@ -13054,6 +13059,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
         SetBool(rt, "SkyOn", sky && CampfireSky());
         SetBool(rt, "ArcaneSkyOn", false);
     }
+    bool ownLights = false;   // a light of ours on the scene: a torch, a spell hand, the game's lit objects, the hero's, a wisp
     {   // camera and eye projection setup for depth fog and dynamic lighting
 
             const float scale = g_set.ceilScale.load();
@@ -13236,6 +13242,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
                     col[outIndex * 4 + 3] = std::clamp((reach - d) / (0.25f * reach), 0.0f, 1.0f) * (l[i].monster ? g_set.ceilMonsterBright.load() : 1.0f);
                 }
 
+                ownLights |= outIndex > 0;
                 SetBool(rt, "CeilTorches", g_set.ceilTorches.load() || anyTorch || anySpell);
                 SetBool(rt, "GameLightsOn", worldobj::g_known.load() || anyTorch || anySpell);
                 SetFloat(rt, "CeilTorchBright", g_set.ceilTorchBright.load());
@@ -13296,6 +13303,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
                 wc[3] = g_set.frontendWispStrength.load();
             }
             SetBool(rt, "WispOn", count > 0);
+            ownLights |= count > 0;
             SetFloats(rt, "WispPos", wp, 12 * 4);
             SetFloats(rt, "WispCol", wc, 4);
             SetFloat(rt, "WispRadius", g_set.frontendWispRadius.load());
@@ -13327,6 +13335,7 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
         const float heroScale = HeroLightScale();
         const bool heroLight = HeroLightWanted() && !ceil && sv[0].proj_ok && sv[0].axes_ok;
         SetBool(rt, "HeroLightOn", heroLight);
+        ownLights |= heroLight;
         {   // each change
             static int told = -1;
             if (int(heroLight) != told) {
@@ -13852,6 +13861,9 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
             flog::Line("R,%u,%d,%u,%u", flog::Pass(), eye & 1, v[0], v[1]);
         }
     }
+    // Under the open sky: the next frame may run without the ceiling's passes and code. The campfire and the main
+    // menu keep them (their scenes' cuts, edges and wisps), as does an act without a fog colour of its own.
+    if (sky && fogFixed && !(uses & fxp::ShaderCeiling) && !ownLights && !g_campfire.load() && !g_frontend3d.load()) uses |= fxp::OpenAir;
     g_usesDrawn = uses;
     if (!sky) return;
     const SkyPalette& p = kPalettes[pal >= 0 ? pal : kDefaultPalette];

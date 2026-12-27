@@ -329,8 +329,10 @@ Known diagnostic lessons:
   `[debug] capture_pair` eye images or a Quest/VDXR session: Steam Frame's
   foveated streaming hides peripheral shading changes. The game is usually
   CPU-limited, so unchanged frame rate does not mean VRS is inactive.
-- `D2R_DepthFog.fx` has three sizes of its technique per eye (`_Lean` 25 passes,
-  `_Mask` 29, the unsuffixed full one 33; `steamvr/effect_passes.h`). The plugin
+- `D2R_DepthFog.fx` has four sizes of its technique per eye (`_Lean` 25 passes,
+  `_Mask` 29, `_Open` 14, the unsuffixed full one 33; `steamvr/effect_passes.h`).
+  `_Open` runs under an open sky and has its own fog pass, `DepthFogOpen`: change
+  the sky or the fog in `DepthFogWorld` and there alike. The plugin
   keeps on the smallest that draws what is wanted and logs each change as
   `Frame effects: optional passes on: ...; N passes per eye (was 33)`. A feature
   drawn by a left-out pass (HUD shift, toolbar / map / labels in the picture,
