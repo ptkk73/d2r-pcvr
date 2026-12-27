@@ -75,11 +75,18 @@ int main(int argc, char** argv) { try {
     Require(SizeFor(OpenAir | Sky | ShaderCeiling) == Mask, "a ceiling wanted now ends the Open size");
     for (const uint32_t use : {uint32_t(HudShift), uint32_t(GamePieces), uint32_t(DebugLines), uint32_t(TableKey)})
         Require(SizeFor(OpenAir | Sky | use) == Full, "a pass of its own needs the Full size in the open too");
-    Require(Available(Lean, true, true, true) == Lean && Available(Mask, true, true, true) == Mask && Available(Full, true, true, true) == Full &&
-            Available(Open, true, true, true) == Open, "all sizes there");
-    Require(Available(Lean, false, false, false) == Full && Available(Mask, false, false, false) == Full && Available(Open, false, false, false) == Full,
-            "an older effect has only the Full pair");
-    Require(Available(Lean, false, true, true) == Mask && Available(Mask, true, false, true) == Full && Available(Open, true, true, false) == Mask, "the next larger size there is");
+    // So is the dungeon: with no sky and no shader ceiling, and nothing the Dungeon size lacks.
+    Require(SizeFor(Indoors) == Dungeon && SizeFor(Indoors | FrameStamp) == Dungeon, "a dungeon is the Dungeon size");
+    for (const uint32_t use : {uint32_t(Sky), uint32_t(ShaderCeiling)})
+        Require(SizeFor(Indoors | use) == Mask, "a sky or a shader ceiling wanted now ends the Dungeon size");
+    for (const uint32_t use : {uint32_t(HudShift), uint32_t(GamePieces), uint32_t(DebugLines), uint32_t(TableKey)})
+        Require(SizeFor(Indoors | use) == Full, "a pass of its own needs the Full size in a dungeon too");
+    for (const Size size : {Lean, Mask, Full, Open, Dungeon}) {
+        Require(Available(size, true, true, true, true) == size, "all sizes there");
+        Require(Available(size, false, false, false, false) == Full, "an older effect has only the Full pair");
+    }
+    Require(Available(Lean, false, true, true, true) == Mask && Available(Mask, true, false, true, true) == Full && Available(Open, true, true, false, true) == Mask &&
+            Available(Dungeon, true, true, true, false) == Lean && Available(Dungeon, false, true, true, false) == Mask, "the next larger size there is");
     char text[200];
     Describe(0, text, sizeof text);
     Require(!strcmp(text, "none"), "nothing optional reads none");
@@ -89,13 +96,13 @@ int main(int argc, char** argv) { try {
     Describe(~0u, tiny, sizeof tiny);   // never past the buffer
     Require(strlen(tiny) < sizeof tiny, "a short buffer is not overrun");
 
-    // The effect: the eight techniques and nothing else.
+    // The effect: the ten techniques and nothing else.
     std::ifstream file(argv[1], std::ios::binary);
     Require(bool(file), "cannot read the effect");
     const auto noCr = [](std::string text) { text.erase(std::remove(text.begin(), text.end(), '\r'), text.end()); return text; };   // either line ending
     const std::string fx = noCr(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()));
     const auto techniques = Techniques(fx);
-    Require(techniques.size() == size_t(SizeCount) * 2, "the effect has " + std::to_string(techniques.size()) + " techniques, not eight");
+    Require(techniques.size() == size_t(SizeCount) * 2, "the effect has " + std::to_string(techniques.size()) + " techniques, not ten");
     const std::vector<const char*> maskPasses = {"PS_HudCopy", "PS_HudMask", "PS_HudStore", "PS_HudMaskStore"};
     const std::vector<const char*> fullPasses[2] = {{"PS_Hud", "PS_GameHud", "PS_Phantom", "PS_TableKey", "PS_Stamp"},
                                                     {"PS_HudR", "PS_GameHudR", "PS_PhantomR", "PS_TableKeyR", "PS_StampR"}};
@@ -136,6 +143,20 @@ int main(int argc, char** argv) { try {
         }
         Require(fogPasses == 1 && maskSize.size() - openSize.size() == 15, "the Open size leaves out the ceiling's 15 passes and has one fog pass");
         Require(techniques.at(Technique[Open][eye]) == openSize, std::string(Technique[Open][eye]) + " is not the Mask technique less the ceiling's passes");
+        // Dungeon is Lean less the same passes and the void's fog, its fog pass the one without their code.
+        std::vector<std::string> dungeonSize;
+        size_t dungeonFog = 0;
+        for (auto p : leanSize) {
+            if (p.find("ComputeShader = ") != std::string::npos ||
+                HasAny(p, {"PS_VoidFog", "PS_VoidFogR", "PS_VoidFogBlurH", "PS_VoidFogBlurV", "PS_Fire", "PS_TorchCands", "PS_TorchCandsR", "PS_TorchMerge",
+                           "PS_TorchStore", "PS_VoidGlow8", "PS_VoidGlow32", "PS_HMapMerge", "PS_HMapStore", "PS_SupMerge", "PS_SupStore", "PS_HMapGenStore", "PS_Peaks", "PS_DomeSeeds"}))
+                continue;
+            const std::string from = eye ? "= PS_DepthFogR;" : "= PS_DepthFog;", to = eye ? "= PS_DepthFogDungeonR;" : "= PS_DepthFogDungeon;";
+            if (const size_t at = p.find(from); at != std::string::npos) { p.replace(at, from.size(), to); ++dungeonFog; }
+            dungeonSize.push_back(p);
+        }
+        Require(dungeonFog == 1 && leanSize.size() - dungeonSize.size() == 18, "the Dungeon size leaves out 18 passes of Lean and has one fog pass");
+        Require(techniques.at(Technique[Dungeon][eye]) == dungeonSize, std::string(Technique[Dungeon][eye]) + " is not the Lean technique less the sky's and the ceiling's passes");
         Require(techniques.at(Technique[Lean][eye]) == leanSize, std::string(Technique[Lean][eye]) + " is not the full technique less the nine optional passes");
     }
     // The right eye's lists are the left eye's with its own entry points.
@@ -171,11 +192,28 @@ int main(int argc, char** argv) { try {
     Require(Count(all, "if (!CeilOn || SkyOn) return 0.0;") == 2, "the void's glow is not looked for without the ceiling");
     Require(Count(all, "if (!CeilOn || !CeilDome || ") == 1, "no heights are recorded without the ceiling");
     {   // the Open size's fog pass has none of the code its size promises to do without
-        const size_t from = all.find("float3 DepthFogOpen("), to = all.find("float3 UnderInterface(");
-        Require(from != std::string::npos && to != std::string::npos && from < to, "DepthFogOpen, then UnderInterface");
+        const size_t from = all.find("float3 DepthFogOpen("), to = all.find("float3 DepthFogDungeon(");
+        Require(from != std::string::npos && to != std::string::npos && from < to, "DepthFogOpen, then DepthFogDungeon");
         const std::string open = all.substr(from, to - from);
         for (const char* name : {"Ceil", "Light", "Wisp", "SkyCut", "SkyEdgeFix", "SkyBlendDark"})
             Require(!Count(open, name), std::string("DepthFogOpen uses ") + name);
+    }
+    // What the Dungeon size leaves out besides: only the sky and the shader's ceiling read it.
+    Require(Count(all, "VoidFogSmp") == 11 && Count(all, "ParticleFog(") == 3, "the void's fog: its sampler, its blur's nine, ParticleFog - and that in the two other fog passes");
+    {   // the Dungeon size's fog pass reads none of it, and lights what is drawn as DepthFogWorld does
+        const size_t from = all.find("float3 DepthFogDungeon("), to = all.find("float3 UnderInterface(");
+        Require(from != std::string::npos && to != std::string::npos && from < to, "DepthFogDungeon, then UnderInterface");
+        const std::string dungeon = all.substr(from, to - from);
+        for (const char* name : {"SkyOn", "Sky(", "SkyCut", "SkyEdge", "CeilOn", "Ceiling(", "ParticleFog", "VoidGlow", "HudMask", "Wisp"})
+            Require(!Count(dungeon, name), std::string("DepthFogDungeon uses ") + name);
+        const size_t worldAt = all.find("float3 DepthFogWorld("), worldEnd = all.find("float DepthOpen(");
+        Require(worldAt != std::string::npos && worldEnd != std::string::npos && worldAt < worldEnd, "DepthFogWorld, then DepthOpen");
+        const std::string world = all.substr(worldAt, worldEnd - worldAt);
+        for (const char* line : {"* (NearPlane / d);", "const float3 eP = eye == 0 ? CeilEye0 : CeilEye1;", "const float3 worldP = eP + off;", "const float3 dX = ddx(worldP);",
+                                 "const float3 dY = ddy(worldP);", "const float3 nrm = cross(dX, dY);", "float3 N = (nLen > 1e-5) ? (nrm / nLen) : float3(0.0, 1.0, 0.0);",
+                                 "if (dot(N, off) > 0.0) N = -N;", "SceneLight(worldP, N)", "if (HeroLightOn) lit += HeroLight(worldP, N, eP);",
+                                 "litColour += colour * lit * 1.2 + lit * 0.05;"})
+            Require(Count(world, line) >= 1 && Count(dungeon, line) == 1, std::string("our lights in DepthFogWorld and DepthFogDungeon differ: ") + line);
     }
     // Each pass the smaller sizes leave out writes the picture back unchanged while its feature is off.
     Require(all.find("if (shift == 0.0 || uv.y < HudTop) return c;") != std::string::npos, "Hud passes through without a shift");
@@ -187,6 +225,6 @@ int main(int argc, char** argv) { try {
     Require(all.find("[branch] if (LabelsOn)") != std::string::npos && all.find("[branch] if (GameBarOn) p = ") != std::string::npos &&
             all.find("[branch] if (GameMapOn)") != std::string::npos, "GameHud draws only under its three switches");
 
-    printf("Effect sizes: Lean %d, Mask %d, Open %d, Full %d passes an eye (was %d); pass lists and mask readers pinned\n", Passes[Lean], Passes[Mask], Passes[Open], Passes[Full], PassesBefore);
+    printf("Effect sizes: Lean %d, Mask %d, Open %d, Dungeon %d, Full %d passes an eye (was %d); pass lists and mask readers pinned\n", Passes[Lean], Passes[Mask], Passes[Open], Passes[Dungeon], Passes[Full], PassesBefore);
     return 0;
 } catch (const std::exception& e) { fprintf(stderr, "effect-passes-test: %s\n", e.what()); return 1; } }

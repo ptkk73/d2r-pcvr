@@ -10798,6 +10798,7 @@ std::atomic<bool> g_underground{false};   // in the world, off the outdoor list:
 std::atomic<bool> g_campfire{false};  // [campfire] enabled and its scene up: taken for a world (SkyTick)
 std::atomic<bool> g_inWorld{false};  // a game area is loaded: not the main menu (its own "frontend" biome), not before any
 std::atomic<bool> g_ceilBiome{false};   // the area's biome is on [ceiling] biomes
+std::atomic<bool> g_arcaneHere{false};  // the area is the Arcane Sanctuary: a sky of its own, whether or not it is drawn now
 // [ceiling] game_ceiling: the area's kind of the game's ceiling (-1: none - not on game_ceiling_biomes, or no model of
 // its own), its walls' top as the installer measured it (0: not measured) and its own height_<biome> (0: not set)
 std::atomic<int> g_gameCeilKind{-1};
@@ -11823,6 +11824,7 @@ void SkyTick() {
         g_fogAct.store(world ? ActOfBiome(biome) : 0);
         g_underground.store(world && !IsOutdoorBiome(biome));
         g_ceilBiome.store(world && IsCeilingBiome(biome));
+        g_arcaneHere.store(world && biome == "act2_arcane");
         g_noFogArea.store(world && IsNoFogBiome(biome));
         // [ceiling] game_ceiling: the area's kind of the game's ceiling when on game_ceiling_biomes, else none; its walls'
         // top (the installer's measures.txt) and its own height
@@ -11900,7 +11902,7 @@ bool g_registered = false;
 // present, and with a pair per game frame the right eye's present wrote it
 // before the GPU had run the left eye's effect - the left eye drew the right
 // eye's sky. A technique's state is read when its commands are recorded.
-// In four sizes (steamvr/effect_passes.h): [size][eye], exactly one of the eight on while the effect runs - the
+// In five sizes (steamvr/effect_passes.h): [size][eye], exactly one of the ten on while the effect runs - the
 // smallest that draws everything wanted. [Full] is the pair the effect always had; an older .fx has only it.
 namespace fxp = framevr::effectpasses;
 reshade::api::effect_technique g_tech[fxp::SizeCount][2]{};
@@ -12438,7 +12440,7 @@ void OnFinishEffects(reshade::api::effect_runtime* rt, reshade::api::command_lis
     // one without the smaller sizes keeps the full one.
     const bool pair = g_tech[fxp::Full][1].handle != 0;
     const auto have = [&](fxp::Size s) { return g_tech[s][0].handle && (g_tech[s][1].handle || !pair); };
-    const fxp::Size size = fxp::Available(fxp::SizeFor(uses), have(fxp::Lean), have(fxp::Mask), have(fxp::Open));
+    const fxp::Size size = fxp::Available(fxp::SizeFor(uses), have(fxp::Lean), have(fxp::Mask), have(fxp::Open), have(fxp::Dungeon));
     // The campfire's night alone: one technique for both eyes (it reads the depth alone).
     const int next = campfireNight ? 0 : AfrOn() && pair ? g_fxEye ^ 1 : 0;
     // the next frame's first: the effect never has none on in between
@@ -13675,6 +13677,11 @@ void OnBeginEffects(reshade::api::effect_runtime* rt, reshade::api::command_list
     // Under the open sky: the next frame may run without the ceiling's passes and code. The campfire and the main
     // menu keep them (their scenes' cuts, edges and wisps), as does an act without a fog colour of its own.
     if (sky && fogFixed && !(uses & fxp::ShaderCeiling) && !ownLights && !g_campfire.load() && !g_frontend3d.load()) uses |= fxp::OpenAir;
+    // In a dungeon with no ceiling of the shader's: the next frame may run on the fog and our lights alone. Not where a
+    // sky or that ceiling is only off for now (a menu over the world): it is back within a frame, and the size changes
+    // one frame later (OnFinishEffects), so that frame would be drawn without it.
+    if (!sky && pal < 0 && !g_arcaneHere.load() && g_inWorld.load() && g_underground.load() && !(uses & fxp::ShaderCeiling) &&
+        (!g_ceilBiome.load() || GameCeilingByGame()) && !g_campfire.load() && !g_frontend3d.load()) uses |= fxp::Indoors;
     g_usesDrawn = uses;
     if (!sky) return;
     const SkyPalette& p = kPalettes[pal >= 0 ? pal : kDefaultPalette];

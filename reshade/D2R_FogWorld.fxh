@@ -384,6 +384,68 @@ float3 DepthFogOpen(float4 pos, float2 uv, int eye)
     if (ShowDistance) return t.xxx;
     return lerp(colour, FogColor, t);
 }
+// DepthFogWorld for a dungeon with no sky and no vault of the shader's: the walls, the ceiling and the light are the
+// game's there, and what is left of that shader is its fog, our lights on what is drawn, and the void as it stands.
+// vrcam runs it in the Dungeon size of the effect (steamvr/effect_passes.h). A change to the fog or the lights in
+// DepthFogWorld belongs here too: depth_fog_test and effect_passes_test hold the two against each other.
+float3 DepthFogDungeon(float2 uv, int eye)
+{
+    const float3 colour = tex2D(FogColorSmp, uv).rgb;
+    if (DepthWidth() < 16) return colour;
+    const float2 duv = UpsideDown ? float2(uv.x, 1.0 - uv.y) : uv;
+    const float d = DepthOpen(duv);
+
+    float3 litColour = colour;
+    if (GameLightsOn || HeroLightOn) {
+        const float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        const float4 sp = eye == 0 ? SkyProj0 : SkyProj1;
+        const float3 v = float3((ndc.x + sp.z) / sp.x, (ndc.y + sp.w) / sp.y, -1.0);
+        const float3 off = (eye == 0 ? v.x * CamRight0 + v.y * CamUp0 + v.z * CamBack0
+                                     : v.x * CamRight1 + v.y * CamUp1 + v.z * CamBack1) * (NearPlane / d);
+        const float3 eP = eye == 0 ? CeilEye0 : CeilEye1;
+        const float3 worldP = eP + off;
+        // the derivatives before the branch: every pixel of a 2 x 2 block needs them
+        const float3 dX = ddx(worldP);
+        const float3 dY = ddy(worldP);
+        [branch] if (d > 1e-6 && sp.x != 0.0 && sp.y != 0.0) {
+            const float3 nrm = cross(dX, dY);
+            const float nLen = length(nrm);
+            float3 N = (nLen > 1e-5) ? (nrm / nLen) : float3(0.0, 1.0, 0.0);
+            if (dot(N, off) > 0.0) N = -N;
+            float3 lit = float3(0.0, 0.0, 0.0);
+            [branch] if (GameLightsOn) lit = SceneLight(worldP, N);
+            if (HeroLightOn) lit += HeroLight(worldP, N, eP);
+            litColour += colour * lit * 1.2 + lit * 0.05;
+        }
+    }
+    if (!FogOn) return litColour;
+
+    const float2 px = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+    const float d1 = DepthOpen(duv + float2(px.x, 0));
+    const float d2 = DepthOpen(duv - float2(px.x, 0));
+    const float d3 = DepthOpen(duv + float2(0, px.y));
+    const float d4 = DepthOpen(duv - float2(0, px.y));
+    const float dNear = max(max(d, d1), max(max(d2, d3), d4));
+    const float dFar = min(min(d > 0.0 ? d : dNear, d1 > 0.0 ? d1 : dNear),
+                           min(min(d2 > 0.0 ? d2 : dNear, d3 > 0.0 ? d3 : dNear),
+                               d4 > 0.0 ? d4 : dNear));
+    const float t0 = FogAmount(dFar, FogSlant(uv, eye));
+    if (dNear <= 1e-6) return ShowDistance ? float3(0.0, 0.0, 0.0) : FogColor * t0 + litColour;
+    float t = t0;
+    if (FogBlur >= 0.5) {
+        float sum = 0.0, wsum = 0.0;
+        [unroll] for (int y = -1; y <= 1; ++y)
+            [unroll] for (int x = -1; x <= 1; ++x) {
+                const float2 tap = float2(x, y) * px * FogBlur;
+                const float ts = FogAmount(DepthOpen(duv + tap), FogSlant(uv + float2(tap.x, UpsideDown ? -tap.y : tap.y), eye));
+                const float w = 1.0 - saturate(abs(ts - t0) * 4.0);
+                sum += ts * w; wsum += w;
+            }
+        t = (sum + t0) / (wsum + 1.0);
+    }
+    if (ShowDistance) return t.xxx;
+    return lerp(litColour, FogColor, t);
+}
 // The interface keeps its own colour: the fog and the sky only where the layer lets the world through.
 float3 UnderInterface(float3 fogged, float2 uv)
 {
@@ -395,3 +457,5 @@ float3 PS_DepthFog(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target {
 float3 PS_DepthFogR(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return UnderInterface(DepthFogWorld(pos, uv, 1), uv); }
 float3 PS_DepthFogOpen(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return UnderInterface(DepthFogOpen(pos, uv, 0), uv); }
 float3 PS_DepthFogOpenR(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return UnderInterface(DepthFogOpen(pos, uv, 1), uv); }
+float3 PS_DepthFogDungeon(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return UnderInterface(DepthFogDungeon(uv, 0), uv); }
+float3 PS_DepthFogDungeonR(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target { return UnderInterface(DepthFogDungeon(uv, 1), uv); }
