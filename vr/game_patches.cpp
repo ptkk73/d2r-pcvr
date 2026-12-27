@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "game_patches.h"
@@ -21,6 +22,7 @@
 #include "../steamvr/shadow_view.h"
 #include "../steamvr/foveation.h"
 #include "../steamvr/profile.h"
+#include "../steamvr/native_lock.h"
 
 namespace headskip { int CountModels(bool on); }   // vr/head_skip.cpp
 
@@ -365,6 +367,47 @@ uintptr_t shadowBucketName[2] = {};
 bool shadowHooksIn = false;
 std::atomic<uint32_t> shadowsKeptPasses{0}, shadowsOwnPasses{0}, shadowCollectsOut{0}, shadowDrawsOut{0}, shadowKicksOut{0};
 
+// Standalone By turns draws only. The existing verified hooks run in order:
+// fit, kick, collect, render. Do not retain game pointers for dereferencing in
+// another frame. No locks are held while calling into the renderer.
+struct SunHistory {
+    framevr::NativeMutex lock;
+    gamepatch::SunFrame current{},previous{};
+    uintptr_t frame=0;
+    bool kicked=false;
+    std::atomic<uint64_t> serial{0};
+    std::atomic<bool> watching{false};
+    std::atomic<uint32_t> compared{0},reused{0};
+} sunHistory;
+
+bool KeepSun(uintptr_t view,uintptr_t frame,uintptr_t camera,uintptr_t flag,uintptr_t bucket,
+             gamepatch::SunFrame& drawn) {
+    auto& h=sunHistory;
+    if(uint32_t(flag)!=0x2000 || !h.watching.load(std::memory_order_acquire))return false;
+    std::lock_guard lock(h.lock);
+    // At most one attempt per pass. An unexpected second draw invalidates it.
+    const auto now=h.current;
+    h.current={};
+    const auto prior=h.previous;
+    h.previous={};
+    if(!view||view!=now.view||!camera||!bucket||!frame||frame!=h.frame||!h.kicked||!now.casters||
+       !*reinterpret_cast<const uint8_t*>(view+ShadowViewOn))return false;
+    auto candidate=now;
+    candidate.at=GetTickCount64();
+    std::memcpy(&candidate.light,reinterpret_cast<const void*>(view+ShadowLightLevel),sizeof(float));
+    std::memcpy(candidate.fit,reinterpret_cast<const void*>(view+ShadowViewMatrix),sizeof candidate.fit);
+    if(!std::isfinite(candidate.light)||candidate.light<=0)return false;
+    for(int i=0;i<16;++i)
+        if(!std::isfinite(candidate.fit[i])||!std::isfinite(candidate.crop[i]))return false;
+    h.compared.fetch_add(1,std::memory_order_relaxed);
+    if(gamepatch::SameSun(prior,candidate)){
+        h.reused.fetch_add(1,std::memory_order_relaxed);
+        return true;
+    }
+    drawn=candidate;
+    return false;
+}
+
 uintptr_t ShadowUpdateHook(uintptr_t passes, uintptr_t settings, uintptr_t context, uintptr_t registry, uintptr_t camera, uintptr_t bounds) {
     const Fn6 call = Original(originalShadowUpdate);
     const bool on = shadowsOn.load(std::memory_order_relaxed);
@@ -380,6 +423,12 @@ uintptr_t ShadowUpdateHook(uintptr_t passes, uintptr_t settings, uintptr_t conte
         return 0;
     }
     if (on && pass == gamepatch::Pass::Second) shadowsOwnPasses.fetch_add(1, std::memory_order_relaxed);
+    if(sunHistory.watching.load(std::memory_order_acquire)){
+        std::lock_guard lock(sunHistory.lock);
+        if(pass!=gamepatch::Pass::Alone||!on||!camera||!passes||sunHistory.current.view||
+           !*reinterpret_cast<const uint8_t*>(camera+CameraHasLookAt))sunHistory.current={};
+        else sunHistory.current.view=passes;
+    }
     shadowViewPass.passes = passes;
     return call(passes, settings, context, registry, camera, bounds);
 }
@@ -389,6 +438,15 @@ uintptr_t ShadowKickHook(uintptr_t registry, uintptr_t list, uintptr_t matrix, u
     if (!shadowsKept.load(std::memory_order_acquire)) {
         alignas(16) float crop[16];
         const bool cropped = ShadowViewCrop(matrix, crop);
+        if(sunHistory.watching.load(std::memory_order_acquire)){
+            std::lock_guard lock(sunHistory.lock);
+            auto& current=sunHistory.current;
+            if(!matrix||!current.view||sunHistory.kicked)current={};
+            else {
+                std::memcpy(current.crop,cropped?crop:reinterpret_cast<const float*>(matrix),sizeof current.crop);
+                sunHistory.kicked=true;
+            }
+        }
         shadowViewPass = {};
         return call(registry, list, cropped ? reinterpret_cast<uintptr_t>(crop) : matrix, d);   // copied into the jobs, as the main cull's is
     }
@@ -398,7 +456,18 @@ uintptr_t ShadowKickHook(uintptr_t registry, uintptr_t list, uintptr_t matrix, u
 
 uintptr_t ShadowCollectHook(uintptr_t passes, uintptr_t settings, uintptr_t frame, uintptr_t d) {
     const Fn4 call = Original(originalShadowCollect);
-    if (!shadowsKept.load(std::memory_order_acquire) || passes != keptPasses.load(std::memory_order_relaxed) || !frame) return call(passes, settings, frame, d);
+    if (!shadowsKept.load(std::memory_order_acquire) || passes != keptPasses.load(std::memory_order_relaxed) || !frame) {
+        const auto result=call(passes,settings,frame,d);
+        if(frame && sunHistory.watching.load(std::memory_order_acquire)){
+            const auto bucket=shadowBucket(frame,shadowBucketName[0],0,0);
+            std::lock_guard lock(sunHistory.lock);
+            if(bucket && passes==sunHistory.current.view && !sunHistory.frame){
+                sunHistory.frame=frame;
+                std::memcpy(&sunHistory.current.casters,reinterpret_cast<const void*>(bucket+ShadowBucketCount),sizeof(uint64_t));
+            }else sunHistory.current={};
+        }
+        return result;
+    }
     // What the game does first, and all it does when both views are off: the two buckets, emptied.
     for (const uintptr_t name : shadowBucketName)
         if (const uintptr_t bucket = shadowBucket(frame, name, 0, 0)) *reinterpret_cast<uint64_t*>(bucket + ShadowBucketCount) = 0;
@@ -415,7 +484,16 @@ uintptr_t ShadowRenderHook(uintptr_t view, uintptr_t frame, uintptr_t camera, ui
             return 0;
         }
     }
-    return call(view, frame, camera, flag, bucket);
+    if(!sunHistory.watching.load(std::memory_order_acquire)||uint32_t(flag)!=0x2000)
+        return call(view, frame, camera, flag, bucket);
+    gamepatch::SunFrame drawn{};
+    if(KeepSun(view,frame,camera,flag,bucket,drawn))return 0;
+    const auto result=call(view,frame,camera,flag,bucket);
+    if(drawn.serial){
+        std::lock_guard lock(sunHistory.lock);
+        if(sunHistory.serial==drawn.serial)sunHistory.previous=drawn;
+    }
+    return result;
 }
 
 void ApplyShadows() {
@@ -646,12 +724,6 @@ void ApplyCull() {
         if (!HookIn(CullKickRva, CullKickSig, CullKickHookBytes, &CullKickHook, &originalCullKick))
             return Refuse(cullOnce, "the hook at RVA " + Hex(CullKickRva) + " was refused");
         cullHookIn = true;
-        if(lensBoxes.load()) {
-            boxCaller=d2rsig::Addr(CullJobTestRva)+std::size(CullJobTestSig);
-            // First four complete instructions (3+7+3+4). Refusal leaves the rectangle in place.
-            Say(HookIn(CullBoxRva,CullBoxSig,17,&LensBoxHook,&originalBox)
-                ?"Edge culling: corner box test installed":"Edge culling: box hook refused, using rectangle");
-        }
     }
     cullPair = {};
     cullRelationOk = false;
@@ -902,6 +974,8 @@ void Tally() {
     if (now - last < 10000) return;
     last = now;
     if (shadowsOn.load(std::memory_order_relaxed)) {
+        const auto compared=sunHistory.compared.exchange(0),reused=sunHistory.reused.exchange(0);
+        if(compared)Say("Adaptive shadow updates 10 s: reused "+std::to_string(reused)+" of "+std::to_string(compared)+" eligible sun draws");
         const uint32_t kept = shadowsKeptPasses.exchange(0), own = shadowsOwnPasses.exchange(0), kicks = shadowKicksOut.exchange(0),
                        collects = shadowCollectsOut.exchange(0), draws = shadowDrawsOut.exchange(0);
         char text[320];
@@ -1596,7 +1670,7 @@ std::string Summary() {
 }  // namespace
 
 void Configure(const Wanted& wanted) {
-    lensBoxes.store(wanted.lensBoxes);
+    if(lensBoxes.exchange(wanted.lensBoxes)!=wanted.lensBoxes)dirty.store(true);
     lensCounts.store(wanted.lensCounts);
     const bool want[] = {wanted.transparentFilter, wanted.profilerAccounting, wanted.drawDebugNames,
                          wanted.selectionWalk, wanted.shadowsOnce, wanted.cullOnce, wanted.shadowView, wanted.presentOnce, wanted.effectListenerGuard,
@@ -1618,7 +1692,20 @@ void Configure(const Wanted& wanted) {
     if (changed) dirty.store(true);
 }
 
+void QuietShadowTurn(uint64_t session) {
+    if(!session||!shadowsOn.load()||!shadowHooksIn)return;
+    std::lock_guard lock(sunHistory.lock);
+    sunHistory.current={};
+    sunHistory.current.serial=sunHistory.serial.load();
+    sunHistory.current.session=session;
+    sunHistory.kicked=false;
+    sunHistory.frame=0;
+    sunHistory.watching.store(true,std::memory_order_release);
+}
+
 void EyePass(Pass pass, bool betweenEyes) {
+    sunHistory.watching.store(false,std::memory_order_release);
+    ++sunHistory.serial;
     // The idle boundary after the left eye is not another game frame.
     // A real standalone draw still invalidates both caches.
     if (pass != Pass::Second && !betweenEyes) {
@@ -1674,6 +1761,16 @@ void BetweenFrames() {
         else if (!want && p.state == State::Waiting) p.state = State::Off;
         if (firstFrame && !want) Say(std::string(p.key) + " off ([game_patches] " + p.key + "=0)");
         if (p.state == State::Waiting) waiting = true;
+    }
+    // Apply can enable this long after the camera hook was installed. Install
+    // once at the same safe boundary. PublishLens gates subsequent eye passes.
+    static bool boxAttempted=false;
+    if(cullHookIn && edges && lensBoxes.load() && !boxAttempted){
+        boxAttempted=true;
+        boxCaller=d2rsig::Addr(CullJobTestRva)+std::size(CullJobTestSig);
+        // First four complete instructions (3+7+3+4). Refusal keeps the rectangle.
+        Say(HookIn(CullBoxRva,CullBoxSig,17,&LensBoxHook,&originalBox)
+            ?"Edge culling: corner box test installed":"Edge culling: box hook refused, using rectangle");
     }
     if (firstFrame) {
         firstFrame = false;
