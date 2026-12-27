@@ -165,14 +165,17 @@ void VS_Fullscreen(in uint id : SV_VertexID, out float4 pos : SV_Position, out f
 }
 
 
-// Three sizes of the one effect, each for the left eye's frames (and mono) and for the right eye's. vrcam keeps exactly
-// one of the six on: before each present, the one of the eye that present is for, at the smallest size that draws
+// Four sizes of the one effect, each for the left eye's frames (and mono) and for the right eye's. vrcam keeps exactly
+// one of the eight on: before each present, the one of the eye that present is for, at the smallest size that draws
 // everything wanted in it (steamvr/effect_passes.h; its test pins these lists).
 //
 //   D2R_DepthFog_Lean  the world's passes only: fog, sky, ceiling, lights, outlines, circles, beams, immunity, the arc.
 //   D2R_DepthFog_Mask  those and the four that find the interface in the picture (HudCur/HudPrev/HudMask/HudMaskOld).
 //                      The mask is read by the fog pass where the sky or the shader's ceiling fills the void
 //                      (D2R_FogWorld.fxh), by the table key and by the HUD shift - nothing else.
+//   D2R_DepthFog_Open  Mask for the open: under a sky, with no shader ceiling, no light of ours and no menu scene. Without the passes
+//                      that find torches, the void's glow and the ceiling's heights - each does nothing without the ceiling -
+//                      and with PS_DepthFogOpen, the fog pass without the code of those (D2R_FogWorld.fxh).
 //   D2R_DepthFog       every pass, as the effect always ran: with the HUD shift ([stereo] ui_near), the toolbar / map /
 //                      labels drawn back (PS_GameHud), the debug lines (PS_Phantom), the table key and the frame stamp.
 //                      Each of those five passes writes the picture back unchanged while its feature is off, which is
@@ -284,6 +287,25 @@ technique D2R_DepthFog_Lean <
     pass { VertexShader = VS_StampStrip; PixelShader = PS_StampStrip; VertexCount = 3; }
 }
 
+technique D2R_DepthFog_Open <
+    ui_tooltip = "D2R_DepthFog_Mask for the open, under a sky: without the passes of the dungeon ceiling and its lights, and with a fog pass that has neither. Left eye / mono.";
+>
+{
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_HudCopy; RenderTarget = HudCurTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_HudMask; RenderTarget = HudMaskTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_VoidFog; RenderTarget = VoidFogTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_VoidFogBlurH; RenderTarget = VoidFogTmpTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_VoidFogBlurV; RenderTarget = VoidFogTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_DepthFogOpen; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_GripTrace; RenderTarget = GripHitTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_Outline; }
+    pass { VertexShader = VS_Immunity; PixelShader = PS_Immunity; VertexCount = 2592; BlendEnable = true; SrcBlend = ONE; DestBlend = ONE; ColorWriteMask = 7; }
+    pass { VertexShader = VS_TeleportArc; PixelShader = PS_TeleportArc; VertexCount = 90; BlendEnable = true; SrcBlend = ONE; DestBlend = ONE; ColorWriteMask = 7; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_HudStore; RenderTarget = HudPrevTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_HudMaskStore; RenderTarget = HudMaskOldTex; }
+    pass { VertexShader = VS_StampStrip; PixelShader = PS_StampStrip; VertexCount = 3; }
+}
+
 technique D2R_DepthFog_R <
     ui_tooltip = "The same for the right eye's frames in AFR stereo; vrcam switches between the two.";
 >
@@ -383,5 +405,24 @@ technique D2R_DepthFog_Lean_R <
     pass { VertexShader = VS_Fullscreen; PixelShader = PS_OutlineR; }
     pass { VertexShader = VS_ImmunityR; PixelShader = PS_Immunity; VertexCount = 2592; BlendEnable = true; SrcBlend = ONE; DestBlend = ONE; ColorWriteMask = 7; }
     pass { VertexShader = VS_TeleportArcR; PixelShader = PS_TeleportArc; VertexCount = 90; BlendEnable = true; SrcBlend = ONE; DestBlend = ONE; ColorWriteMask = 7; }
+    pass { VertexShader = VS_StampStrip; PixelShader = PS_StampStripR; VertexCount = 3; }
+}
+
+technique D2R_DepthFog_Open_R <
+    ui_tooltip = "D2R_DepthFog_Open for the right eye's frames.";
+>
+{
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_HudCopy; RenderTarget = HudCurTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_HudMask; RenderTarget = HudMaskTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_VoidFogR; RenderTarget = VoidFogTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_VoidFogBlurH; RenderTarget = VoidFogTmpTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_VoidFogBlurV; RenderTarget = VoidFogTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_DepthFogOpenR; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_GripTraceR; RenderTarget = GripHitTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_OutlineR; }
+    pass { VertexShader = VS_ImmunityR; PixelShader = PS_Immunity; VertexCount = 2592; BlendEnable = true; SrcBlend = ONE; DestBlend = ONE; ColorWriteMask = 7; }
+    pass { VertexShader = VS_TeleportArcR; PixelShader = PS_TeleportArc; VertexCount = 90; BlendEnable = true; SrcBlend = ONE; DestBlend = ONE; ColorWriteMask = 7; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_HudStore; RenderTarget = HudPrevTex; }
+    pass { VertexShader = VS_Fullscreen; PixelShader = PS_HudMaskStore; RenderTarget = HudMaskOldTex; }
     pass { VertexShader = VS_StampStrip; PixelShader = PS_StampStripR; VertexCount = 3; }
 }
