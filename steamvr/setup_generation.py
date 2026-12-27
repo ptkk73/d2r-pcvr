@@ -6,8 +6,8 @@ folder is behind; dev_sync.py (Sync-Dev.cmd) checks a developer's game folder an
 Bump it, in both files, whenever Setup installs or changes anything the DLL alone does not carry.
 """
 
-CURRENT = 7
-NEEDS = 'NPC menu and speech layouts at 1.5 times the size'
+CURRENT = 8
+NEEDS = 'NPC menu and speech layouts at 1.5 times the size, and the corpse beam shader'
 KEY = 'setup_generation'
 
 
