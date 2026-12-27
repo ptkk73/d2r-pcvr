@@ -117,6 +117,7 @@ int main(int argc,char** argv) {try {
     if(source.find("float ParticleFog(")!=std::string::npos) shader+=Function(source,"float ParticleFog(");
     shader+=Function(source,"float3 DepthFogWorld(");
     shader+=Function(source,"float3 DepthFogOpen(");
+    shader+=Function(source,"float3 DepthFogDungeon(");
     {   // Each Sky() in DepthFogWorld is the whole sky inlined, seconds of ReShade's build each: the main menu's four
         // made D2R_DepthFog.fx take 47 s instead of 18, and the game froze while ReShade rebuilt it (2026-11-17).
         // Two: the world's, and the main menu's one for all of its uses.
@@ -143,9 +144,13 @@ int main(int argc,char** argv) {try {
             fixture=id.x;
             float2 uv=float2(0.5,UpsideDown ? 0.75 : 0.25);
             const int eye=id.y&1;
-            // rows 0, 1: the whole fog pass; 2, 3: the open's, which must draw the same wherever there is no ceiling
-            const float3 drawn=id.y<2 ? DepthFogWorld(float4(512,256,0,1),uv,eye) : DepthFogOpen(float4(512,256,0,1),uv,eye);
-            output[id.x*4+id.y]=float4(drawn,1);
+            // rows 0, 1: the whole fog pass; 2, 3: the open's, which must draw the same wherever there is no ceiling;
+            // 4, 5: the dungeon's, the same wherever there is neither a ceiling nor a sky
+            float3 drawn;
+            if(id.y<2) drawn=DepthFogWorld(float4(512,256,0,1),uv,eye);
+            else if(id.y<4) drawn=DepthFogOpen(float4(512,256,0,1),uv,eye);
+            else drawn=DepthFogDungeon(uv,eye);
+            output[id.x*6+id.y]=float4(drawn,1);
         })hlsl";
     std::vector<Case> cases;
     const auto add=[&](const char* name,Samples input,std::array<float,3> expected){cases.push_back({name,input,expected});};
@@ -230,7 +235,7 @@ int main(int argc,char** argv) {try {
     D3D11_SUBRESOURCE_DATA initial{inputs.data(),0,0};ComPtr<ID3D11Buffer> input,output,readback;
     Check(device->CreateBuffer(&desc,&initial,&input),"fixture inputs");
     ComPtr<ID3D11ShaderResourceView> srv;Check(device->CreateShaderResourceView(input.Get(),nullptr,&srv),"fixture view");
-    desc.ByteWidth=UINT(cases.size()*4*4*sizeof(float));desc.StructureByteStride=4*sizeof(float);
+    desc.ByteWidth=UINT(cases.size()*6*4*sizeof(float));desc.StructureByteStride=4*sizeof(float);
     desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
     Check(device->CreateBuffer(&desc,nullptr,&output),"output");
     ComPtr<ID3D11UnorderedAccessView> uav;Check(device->CreateUnorderedAccessView(output.Get(),nullptr,&uav),"output view");
@@ -238,18 +243,23 @@ int main(int argc,char** argv) {try {
     Check(device->CreateBuffer(&desc,nullptr,&readback),"readback");
     auto* rawSrv=srv.Get();auto* rawUav=uav.Get();context->CSSetShader(compute.Get(),nullptr,0);
     context->CSSetShaderResources(0,1,&rawSrv);context->CSSetUnorderedAccessViews(0,1,&rawUav,nullptr);
-    context->Dispatch(UINT(cases.size()),4,1);context->CopyResource(readback.Get(),output.Get());
+    context->Dispatch(UINT(cases.size()),6,1);context->CopyResource(readback.Get(),output.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};Check(context->Map(readback.Get(),0,D3D11_MAP_READ,0,&mapped),"map results");
     const auto* values=static_cast<const float*>(mapped.pData);bool passed=true;
     for(size_t i=0;i<cases.size();++i)for(unsigned eye=0;eye<2;++eye)for(unsigned channel=0;channel<3;++channel) {
-        const float got=values[(i*4+eye)*4+channel],want=cases[i].expected[channel];
+        const float got=values[(i*6+eye)*4+channel],want=cases[i].expected[channel];
         if(!std::isfinite(got)||std::abs(got-want)>.0001f) {
             std::fprintf(stderr,"%s eye=%u channel=%u: got %.4f expected %.4f\n",cases[i].name,eye,channel,got,want);passed=false;
         }
         if(cases[i].input.flags[1]!=0) continue;   // a ceiling: never the open's pass
-        const float open=values[(i*4+2+eye)*4+channel];
+        const float open=values[(i*6+2+eye)*4+channel];
         if(!std::isfinite(open)||std::abs(open-got)>.0001f) {
             std::fprintf(stderr,"%s eye=%u channel=%u: DepthFogOpen %.4f, DepthFogWorld %.4f\n",cases[i].name,eye,channel,open,got);passed=false;
+        }
+        if(cases[i].input.flags[0]!=0) continue;   // a sky: never the dungeon's pass
+        const float dungeon=values[(i*6+4+eye)*4+channel];
+        if(!std::isfinite(dungeon)||std::abs(dungeon-got)>.0001f) {
+            std::fprintf(stderr,"%s eye=%u channel=%u: DepthFogDungeon %.4f, DepthFogWorld %.4f\n",cases[i].name,eye,channel,dungeon,got);passed=false;
         }
     }
     context->Unmap(readback.Get(),0);context->ClearState();
