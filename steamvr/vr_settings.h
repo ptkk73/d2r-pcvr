@@ -184,7 +184,7 @@ inline constexpr std::array<Definition,Count> Definitions{{
     {"Hold menu", "The tabbed menu held in your left hand, on a hide (Leather) or alone (Menu only); Off: in front of you", L"interactions",L"leather_menu",1,0,2,1},
     // Loot beams (vr/loot_beam_scan.cpp): which rarities get a beam on the floor; all Off, none
     // (owner 2026-10-31: "a VR setting that acts as a filter for what rarities to show, or can
-    // be turned off altogether"). VR Settings > Interface > Loot beams: its brightness slider, and
+    // be turned off altogether"). VR Settings > Interface > Beams > Loot beams: its brightness slider, and
     // its Filter card of the four (owner 2026-11-01: a slider "so players can decrease the
     // current vibrancy of the beam", 10% to 100%; 100% the beam as first tuned).
     {"Unique beams", "A gold beam over unique items lying near you", L"loot",L"beams_unique",1,0,1,1},
@@ -386,7 +386,7 @@ inline constexpr std::array<Definition,Count> Definitions{{
     {"Character quotes","What your character says of places and dead bosses, on the message panel",L"hud",L"message_quotes",0,0,1,1},
     // foveation_math.h FarEffects: 0 Off, 1 Light, 2 Medium, 3 Heavy. Shown at once too.
     {"Optimization","Lowers effect quality based on distance, close effects stay sharp: 0 Off, 1 Light, 2 Medium, 3 Heavy",L"render",L"effects_proximity",1,0,3,1},
-    // Interface > Loot beams (corpse_beam.h): one switch for every character, not one of the loot filters.
+    // Interface > Beams (corpse_beam.h): one switch for every character, not one of the loot filters.
     {"Corpse beam","A small, faint beam over your own corpse until you pick it up",L"loot",L"corpse_beam",1,0,1,1},
 }};
 using Values=std::array<float,Count>;
