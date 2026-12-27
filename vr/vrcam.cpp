@@ -1217,6 +1217,8 @@ void LoadSettings() {
     aurafilter::CensusWanted().store(IniB(L"debug",L"effect_census",false));   // which particle effects are alive, every 10 s
     billboards::ConfigureBoneArmorHeight(IniF(L"render",L"bone_armor_height",-1));   // missing: default, just above the floor
     framevr::profile::ConfigureGpu(IniB(L"debug",L"profile_gpu",true));
+    framevr::profile::ConfigureLensGpu(IniB(L"debug",L"lens_gpu",false));
+    framevr::profile::ConfigureLensMask(IniB(L"render",L"experimental_turn_mask",false));
     framevr::profile::ConfigureHooks(IniB(L"debug",L"profile_hooks",true));
     framevr::profile::ConfigureSlow(IniB(L"debug",L"profile_slow",false));   // a capture by itself when the game turns slow
     framevr::ConfigureDeferredWait(IniB(L"render",L"defer_gpu_wait",false));
@@ -1666,6 +1668,9 @@ void LoadSettings() {
         patches.selectionWalk = IniB(L"game_patches", L"selection_walk", true);
         patches.shadowsOnce = IniB(L"game_patches", L"shadows_once", true);
         patches.cullOnce = IniB(L"game_patches", L"cull_once", true);
+        patches.shadowView = IniB(L"game_patches", L"shadow_view", false);   // by turns: only the casters this eye's picture can show a shadow of
+        patches.lensBoxes = IniB(L"render", L"experimental_lens_boxes", false);
+        patches.lensCounts = IniB(L"debug", L"lens_counts", false);
         patches.presentOnce = IniB(L"game_patches", L"present_once", false);   // off: to be measured (PERFORMANCE.md "One present a pair")
         patches.effectListenerGuard = IniB(L"game_patches", L"effect_listener_guard", true);   // a crash guard, not a render change (game_patches.h)
         patches.uploadPoolKeep = IniB(L"game_patches", L"upload_pool_keep", true);   // particle upload pages kept through fights (PERFORMANCE.md)

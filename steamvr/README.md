@@ -831,12 +831,18 @@ show them too.
   interface laid over it keeps to the rectangle.
 - **Objects:** the game tests each object's box against the camera's view times
   projection; the hook of `cull_once` (`vr/game_patches.cpp`) narrows that matrix
-  to the rectangle, a little wider (`cullvolume::Crop`). The test is against flat
+  to the rectangle, a little wider (`cullvolume::Crop`). By default the test is against flat
   planes, so levels 1 to 4 cull the same objects, those outside the headset's
   area, and only 5 to 8, whose sides move in, cull more. Both eyes from one frame
   still share one cull, by a volume that holds both rectangles. Shadow casters
-  are culled by the game apart, against the light, and are not touched. With
-  `[game_patches] cull_once=0` from the start the hook is not there.
+  are culled separately against the light. The optional `shadow_view`
+  uses the eye rectangle to limit shadow receivers in By turns.
+  Edge culling requests the camera hook independently. With
+  `[game_patches] cull_once=0` each eye still culls separately.
+  With `[render] experimental_lens_boxes=1` at startup, separate eye culls
+  also test four diagonal planes tangent to the rounded corners with a safety
+  margin. The extra hook only rejects boxes the camera job kept, before
+  gathering. Shared stereo culls retain the full combined rectangle.
 
 The game's glows drawn without a depth test but blended into the picture's light
 are clipped to the rectangle, not to its round corners. Its passes that fill a
@@ -853,8 +859,27 @@ the level and the share of the pixels it was drawn at, so each level's frame
 rate can be read from one run, and with the draws into an eye's picture that
 were not clipped; `corners marked 0 times` there means the game's
 depth clear was not seen and only the rectangle was culled. The `cull_once 10 s`
-line ends with the models drawn a frame both ways: one frame in 31 is culled by
-the wide projection to count them.
+line compares models during a profile capture or with `[debug] lens_counts=1`
+(also counts corner rejections in By turns). One frame in 31 then uses
+the wide projection. Ordinary play keeps the narrower view every frame.
+
+`[debug] lens_gpu=1` logs GPU queue spans per eye and level, including By turns.
+Read the four times in the order printed. Scene includes the game's own post
+processing. Effects starts at ReShade's begin-effects event. Without that event
+the first span contains both. The turn includes its depth grids and hole fill.
+Timestamps include queue starvation. Each slot is read only after its existing
+copy fence completes. Busy slots skip samples. Disable for normal play.
+The same switch logs direct triangle lists in tracked world passes (including
+instances), counting indirect and other draws separately. These are submitted
+triangles, before clipping. Every 240 steady XR submission intervals the log
+gives median, p95, p99 and the count above the runtime's application period.
+These are application intervals, not a count of missed headset refreshes.
+
+For a comparison, leave `lens_counts=0`, keep the same pose, scene, resolution
+and foveation, and compare Off, 3 and 4 in both orders. Try the optional
+`[render] experimental_turn_mask=1` separately. It replaces the stepped depth
+clears of each reprojection grid with a single depth draw. The game's own
+depth clear stays batched. Compare the first GPU span of the turned eye.
 
 `[render] defer_gpu_wait=1` is set by the installer; a missing key means 0, and
 VR Settings > Graphics > Performance and Frames offer it while it is off (see Eyes drawn per frame above). Image

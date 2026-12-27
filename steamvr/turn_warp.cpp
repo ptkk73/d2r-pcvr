@@ -41,12 +41,22 @@ SamplerState edge : register(s0);
 // filter.x: 1 Catmull-Rom (Sharp), 0 bilinear; filter.y: 1 lift the layer's
 // backdrop out (Interface's backdrop). PS alone: row0.w, row1.w, filter.z, filter.w
 // the left, top, right and bottom of the picture's drawn area (TurnDrawnAreas), row2.w how round its corners are
-cbuffer Turn : register(b0) {float4 row0;float4 row1;float4 row2;float4 filter;};
+cbuffer Turn : register(b0) {float4 row0;float4 row1;float4 row2;float4 filter;float4 lens;float4 cut;};
 )" TURN_SHARP R"(
 float4 Read(float2 uv){return filter.x>0?Sharp(drawn,edge,uv):drawn.SampleLevel(edge,uv,0);}
 struct Pixel {float4 position:SV_Position;float2 uv:TEXCOORD0;};
 Pixel VS(uint id:SV_VertexID) {
     Pixel p;p.uv=float2(id==1?2:0,id==2?2:0);
+    // The turn alone starts at vertex 3. Three bands form a conservative
+    // octagon around the stepped mask. Keep the original full-image UVs.
+    if(id>=3) {
+        uint band=(id-3)/6, v=(id-3)%6;
+        uint row=band+((v==2||v==3||v==5)?1:0);
+        float inset=(row==0||row==3)?cut.x:0;
+        float x=(v==1||v==4||v==5)?lens.z-inset:lens.x+inset;
+        float y=row==0?lens.y:row==1?lens.y+cut.y:row==2?lens.w-cut.y:lens.w;
+        p.uv=float2(x,y);
+    }
     p.position=float4(p.uv.x*2-1,1-p.uv.y*2,0,1);return p;
 }
 float4 PS(Pixel p):SV_Target {
@@ -614,7 +624,25 @@ constexpr UINT GridDescriptors=8,SlotDescriptors=2*GridDescriptors+1,InterfaceDe
 // (RTX 5090 / Ryzen 9 5950X, 2026-10-20). Copied out of the compiler's blobs,
 // which must not outlive d3dcompiler_47. A shader that fails to compile stays
 // failed for the process; its pass is then unavailable as before.
+// A depth-only draw over exactly the same integer rectangles as ClearInParts.
+constexpr char MaskShader[]=R"(
+cbuffer Mask : register(b0) { uint4 bounds; float4 scale; uint4 pairs[12]; };
+uint2 edges(uint row) {
+    uint4 p=pairs[row/2];return (row&1)?p.zw:p.xy;
+}
+float4 VS(uint id:SV_VertexID):SV_Position {
+    uint row=id/24, quadrant=(id/6)%4, v=id%6;
+    uint2 stepAt=edges(row);
+    uint prior=row?edges(max(row,1u)-1).y:(bounds.y|(bounds.w<<16));
+    uint2 x=(quadrant&1)?uint2(stepAt.x>>16,bounds.z):uint2(bounds.x,stepAt.x&65535);
+    uint2 y=(quadrant&2)?uint2(stepAt.y>>16,prior>>16):uint2(prior&65535,stepAt.y&65535);
+    if(x.x>=x.y||y.x>=y.y)return float4(0,0,0,1);
+    float2 at=float2((v==1||v>=4)?x.y:x.x,(v==2||v==3||v==5)?y.y:y.x);
+    return float4(at*scale.xy+float2(-1,1),1,1);
+}
+)";
 struct Compiled {
+    std::vector<uint8_t> mask;
     bool compiler=false;
     std::vector<uint8_t> vs,ps,layer,look,tint,tintFade,shock,bloodVs,blood,depthVs,depthPs,nearVs,nearReduce,nearSpread,effectsReduce,holeVs,holePs,rimVs,rimPs;
     std::string errors,depthErrors,nearErrors,effectsErrors,holeErrors,rimErrors;   // the first failure's messages of each group
@@ -634,6 +662,7 @@ const Compiled& Shaders() {
                 if(errors&&errors->empty()&&messages)*errors=static_cast<const char*>(messages->GetBufferPointer());
             };
             build(Shader,sizeof(Shader)-1,"turn-warp","VS","vs_5_0",c.vs,&c.errors);
+            build(MaskShader,sizeof(MaskShader)-1,"turn-mask","VS","vs_5_0",c.mask,nullptr);
             build(Shader,sizeof(Shader)-1,"turn-warp","PS","ps_5_0",c.ps,&c.errors);
             build(Shader,sizeof(Shader)-1,"turn-warp","Layer","ps_5_0",c.layer,nullptr);
             build(LookShader,sizeof(LookShader)-1,"death-look","Look","ps_5_0",c.look,nullptr);
@@ -802,6 +831,11 @@ bool TurnWarp::Initialize(ID3D12Device* device,DXGI_FORMAT targetFormat,void (*l
     state.DepthStencilState.DepthEnable=TRUE;state.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;
     state.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_GREATER;state.DSVFormat=DXGI_FORMAT_D32_FLOAT;
     if(FAILED(device->CreateGraphicsPipelineState(&state,IID_PPV_ARGS(&depthPipeline))))return depthFail("no pipeline");
+    if(!shaders.mask.empty()){
+        auto mask=state;mask.VS=Code(shaders.mask);mask.PS={};
+        mask.BlendState.RenderTarget[0].RenderTargetWriteMask=0;
+        if(FAILED(device->CreateGraphicsPipelineState(&mask,IID_PPV_ARGS(&maskPipeline))))maskPipeline.Reset();
+    }
     heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;heap.NumDescriptors=2;   // this eye's grid's, the drawn eye's
     if(FAILED(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&depthHeap))))return depthFail("no depth heap");
     if(log)log("Frame OpenXR: by turns - the eye not drawn can be moved with the scene depth");
@@ -968,6 +1002,17 @@ bool TurnWarp::Render(ID3D12Device* device,ID3D12GraphicsCommandList* list,ID3D1
     rows[12]=sharp?1.f:0.f;
     const auto within=AreaReadEdges(areas?areas->own:DrawnArea{},t,1e6f);
     rows[3]=within[0];rows[7]=within[1];rows[14]=within[2];rows[15]=within[3];rows[11]=areas?areas->own.Corner():0;
+    static_assert(TurnConstants>=24);
+    const bool rounded=areas&&areas->view.corner>0&&t.Width>=64&&t.Height>=64;
+    if(rounded){
+        const auto bounds=AreaRect(&areas->view,t);
+        rows[16]=float(bounds.left)/t.Width;rows[17]=float(bounds.top)/t.Height;
+        rows[18]=float(bounds.right)/t.Width;rows[19]=float(bounds.bottom)/t.Height;
+        // Stay outside the 24-step staircase, allowing two pixels of rounding.
+        const float fraction=.23f*areas->view.Corner();
+        rows[20]=std::max(0.f,(rows[18]-rows[16])*fraction-2.f/t.Width);
+        rows[21]=std::max(0.f,(rows[19]-rows[17])*fraction-2.f/t.Height);
+    }
     list->SetGraphicsRoot32BitConstants(1,TurnConstants,rows,0);
     list->OMSetRenderTargets(1,&rtvHandle,FALSE,nullptr);
     const D3D12_VIEWPORT viewport{0,0,float(t.Width),float(t.Height),0,1};const D3D12_RECT rect=AreaRect(areas?&areas->view:nullptr,t);
@@ -976,12 +1021,13 @@ bool TurnWarp::Render(ID3D12Device* device,ID3D12GraphicsCommandList* list,ID3D1
     }
     list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&rect);
     list->SetPipelineState(pipeline.Get());
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);list->DrawInstanced(3,1,0,0);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list->DrawInstanced(rounded?18:3,1,rounded?3:0,0);
     // The round corners of this eye's area now: black, and in each grid's depth below the nearest there is, so neither
     // grid writes there and Fill takes them as covered.
-    const auto corners=CornersOf(areas?areas->view:DrawnArea{},0,0,float(t.Width),float(t.Height));
-    std::array<D3D12_RECT,4*CornerRows> cornerRects{};
-    for(int i=0;i<corners.count;++i){const auto& c=corners.rects[size_t(i)];cornerRects[size_t(i)]={c.left,c.top,c.right,c.bottom};}
+    static thread_local CornerCache<D3D12_RECT> cache;
+    const auto& corners=cache.Get(areas?areas->view:DrawnArea{},0,0,float(t.Width),float(t.Height));
+    const auto& cornerRects=corners.rects;
     ClearInParts(corners.count,[&](int first,int count) {
         const float black[4]={0,0,0,1};list->ClearRenderTargetView(rtvHandle,black,UINT(count),cornerRects.data()+first);
     });
@@ -1050,7 +1096,17 @@ bool TurnWarp::Render(ID3D12Device* device,ID3D12GraphicsCommandList* list,ID3D1
         const auto dsv=dsvHandle(k);
         list->OMSetRenderTargets(1,&rtvHandle,FALSE,&dsv);
         list->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,0,0,0,nullptr);   // each grid over the last whole
-        ClearInParts(corners.count,[&](int first,int count){list->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,1,0,UINT(count),cornerRects.data()+first);});
+        if(areas&&areas->drawMask&&maskPipeline&&corners.count){
+            static_assert(CornerRows==24&&DepthConstants==56);
+            const uint32_t bounds[]={UINT(rect.left),UINT(rect.top),UINT(rect.right),UINT(rect.bottom)};
+            const float scale[]={2.f/t.Width,-2.f/t.Height,0,0};
+            list->SetPipelineState(maskPipeline.Get());
+            list->SetGraphicsRoot32BitConstants(1,4,bounds,0);
+            list->SetGraphicsRoot32BitConstants(1,4,scale,4);
+            list->SetGraphicsRoot32BitConstants(1,48,corners.steps.data(),8);
+            list->DrawInstanced(24*CornerRows,1,0,0);
+            list->SetPipelineState(depthPipeline.Get());
+        }else ClearInParts(corners.count,[&](int first,int count){list->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,1,0,UINT(count),cornerRects.data()+first);});
         uint32_t constants[DepthConstants]{};float values[24]{};
         std::memcpy(values,d.move.data(),sizeof(float)*12);
         tangents(d.drawnFov,values+12);tangents(d.nowFov,values+16);

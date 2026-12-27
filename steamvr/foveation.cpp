@@ -54,7 +54,6 @@ std::atomic<float> areaAcross[2]={},areaHigh[2]={};
 std::atomic<bool> areaDrawing{false};   // from BeginEdgeCulledEye to EndWorld
 // Where in its target the game last drew an eye's picture (the viewport: x, y, width, height, 16 bits each; 0: not
 // seen yet), and how often the round corners were marked in its depth.
-std::atomic<uint64_t> pictureAt{0};
 std::atomic<uint64_t> interfaceLayer{0};   // SetInterfaceLayer
 std::atomic<uint32_t> cornersMarked{0};
 std::atomic<uint32_t> wholeNoDepth{0},wholeOther{0};   // draws into an eye's picture left at its whole size: Stats
@@ -62,8 +61,16 @@ std::atomic<int> areaEye{0};
 std::atomic<uint64_t> areaPasses{0};
 // The depth buffers bound with an eye's picture lately, and in which eye pass: the depth-only pass before the
 // picture has no other mark. A shadow map is never among them.
-struct EyeDepth {std::atomic<uint64_t> resource{0},pass{0};};
-std::array<EyeDepth,4> eyeDepths;
+struct EyeDepth {std::atomic<uint64_t> resource{0},pass{0},pictureAt{0};};
+std::array<EyeDepth,4> eyeDepths[2];
+NativeMutex depthLock;
+void ForgetDepth(device*,resource r){
+    for(auto& depths:eyeDepths)for(auto& d:depths){
+        if(r.handle&&d.resource.load(std::memory_order_relaxed)!=r.handle)continue;
+        std::lock_guard lock(depthLock);
+        if(!r.handle||d.resource.load()==r.handle){d.resource=0;d.pictureAt=0;d.pass=0;}
+    }
+}
 std::array<std::atomic<uint32_t>,CoverageCount> worldDraws{};
 ComPtr<ID3D12Device> nativeDevice;
 ComPtr<ID3D12CommandQueue> nativeQueue;
@@ -175,6 +182,10 @@ struct State {
     uint64_t followed=0;   // TrackingSwitch stamp of its last reset
     // Edge culling: only an eye's depth is bound; the game's own scissor, and the narrower one in its place.
     bool depthOnly=false,scissorKnown=false,edgeClipped=false;
+    uint64_t eyeBuffer=0;
+    bool viewportPending=false;
+    uint32_t topology=0;
+    bool measureGeometry=false;
     bool eyeColor=false,eyeColorDepth=false;   // the first color target is an eye's picture, whole or half its size; a depth buffer with it
     bool eyeLight=false;   // eyeColor, in a float format: the game's light before its tone pass
     AreaPixels scissor{},areaRect{};
@@ -357,17 +368,19 @@ bool EyeViewport(const State& s) {
         std::abs(s.vp.width/s.vp.height-float(screenW)/screenH)<.04f;
 }
 void NoteEyeDepth(uint64_t resource) {
+    std::lock_guard lock(depthLock);
+    auto& depths=eyeDepths[areaEye.load(std::memory_order_relaxed)&1];
     const auto pass=areaPasses.load(std::memory_order_relaxed);
-    EyeDepth* oldest=&eyeDepths[0];
-    for(auto& d:eyeDepths) {
-        if(d.resource.load(std::memory_order_relaxed)==resource){d.pass.store(pass,std::memory_order_relaxed);return;}
+    EyeDepth* oldest=&depths[0];
+    for(auto& d:depths) {
+        if(d.resource.load()==resource){if(pass>d.pass.load()+4)d.pictureAt=0;d.pass=pass;return;}
         if(d.pass.load(std::memory_order_relaxed)<oldest->pass.load(std::memory_order_relaxed))oldest=&d;
     }
-    oldest->resource.store(resource,std::memory_order_relaxed);oldest->pass.store(pass,std::memory_order_relaxed);
+    oldest->resource=0;oldest->pictureAt=0;oldest->pass=pass;oldest->resource=resource;
 }
 bool IsEyeDepth(uint64_t resource) {
     const auto pass=areaPasses.load(std::memory_order_relaxed);
-    for(const auto& d:eyeDepths)
+    for(const auto& d:eyeDepths[areaEye.load(std::memory_order_relaxed)&1])
         if(d.resource.load(std::memory_order_relaxed)==resource)return pass<=d.pass.load(std::memory_order_relaxed)+4;
     return false;
 }
@@ -389,9 +402,16 @@ void AreaScissor(command_list* cl,State& s) {
         ((s.reject&RejectDepth)?s.eyeLight&&(s.reject&RejectBlend):s.eyeColorDepth||(s.depthOnly&&s.w==screenW&&s.h==screenH))&&
         edgeCulling.load(std::memory_order_relaxed)&&areaDrawing.load(std::memory_order_relaxed)&&EyeViewport(s);
     if(!want&&!s.edgeClipped)return;
-    if(want&&s.w==screenW&&s.h==screenH) {
+    if(want&&s.viewportPending&&s.eyeColorDepth&&s.eyeBuffer&&s.w==screenW&&s.h==screenH) {
+        s.viewportPending=false;
         const auto part=[](float v){return uint64_t(std::clamp(std::lround(v),0l,65535l));};
-        pictureAt.store(part(s.vp.x)|part(s.vp.y)<<16|part(s.vp.width)<<32|part(s.vp.height)<<48,std::memory_order_relaxed);
+        const auto at=part(s.vp.x)|part(s.vp.y)<<16|part(s.vp.width)<<32|part(s.vp.height)<<48;
+        std::lock_guard lock(depthLock);
+        for(auto& d:eyeDepths[areaEye.load(std::memory_order_relaxed)&1])
+            if(d.resource.load()==s.eyeBuffer){
+                if(d.pictureAt.load()!=at)d.pictureAt.store(at);
+                break;
+            }
     }
     const auto to=want?Common(s.scissor,PixelsOf(DrawnArea::Unpack(view),s.vp.x,s.vp.y,s.vp.width,s.vp.height)):s.scissor;
     if(want&&s.edgeClipped&&to==s.areaRect)return;
@@ -477,6 +497,7 @@ void BindTargets(command_list* cl,uint32_t count,const resource_view* rtvs,resou
     if(!following.On())return;
     FRAME_PROFILE_SAMPLED(FoveationTargets);
     auto& s=*Get(cl);const auto oldW=s.w,oldH=s.h;s.targets=s.world=s.depthOnly=s.eyeColor=s.eyeColorDepth=s.eyeLight=false;s.w=s.h=0;
+    s.eyeBuffer=0;
     const bool pixelCulling=edgeCulling.load(std::memory_order_relaxed);
     if((ready||pixelCulling)&&count>0&&count<=8&&rtvs&&rtvs[0].handle&&dsv.handle){
         auto* dev=cl->get_device();const auto color=resources::Describe(dev,resources::Resolve(dev,rtvs[0]));
@@ -493,7 +514,7 @@ void BindTargets(command_list* cl,uint32_t count,const resource_view* rtvs,resou
                 target.texture.width==s.w&&target.texture.height==s.h;
         }
         s.eyeColor=s.eyeColorDepth=pixelCulling&&color.type==resource_type::texture_2d&&color.texture.samples==1&&EyeSize(s.w,s.h);
-        if(pixelCulling&&s.targets&&s.w==screenW&&s.h==screenH&&areaDrawing.load(std::memory_order_relaxed))NoteEyeDepth(depthBuffer.handle);
+        if(pixelCulling&&s.targets&&s.w==screenW&&s.h==screenH)s.eyeBuffer=depthBuffer.handle;
     }else if(pixelCulling&&dsv.handle&&(!count||!rtvs||!rtvs[0].handle)&&areaDrawing.load(std::memory_order_relaxed)){
         auto* dev=cl->get_device();const auto depthBuffer=resources::Resolve(dev,dsv);
         if(depthBuffer.handle&&IsEyeDepth(depthBuffer.handle)){
@@ -510,6 +531,8 @@ void BindTargets(command_list* cl,uint32_t count,const resource_view* rtvs,resou
             s.eyeColor=s.eyeColorDepth=false;
         s.eyeLight=s.eyeColor&&FloatColor(resources::Describe(cl->get_device(),resources::Resolve(cl->get_device(),rtvs[0])).texture.format);
     }
+    s.viewportPending=s.eyeColorDepth&&s.eyeBuffer&&areaDrawing.load(std::memory_order_relaxed);
+    if(s.viewportPending)NoteEyeDepth(s.eyeBuffer);
     if(s.w!=oldW||s.h!=oldH)s.epoch={};
     s.dirty=true;
 }
@@ -522,7 +545,7 @@ bool EndPass(command_list* cl){if(!following.On())return false;auto& s=*Get(cl);
 void Viewports(command_list* cl,uint32_t first,uint32_t count,const viewport* vps){
     if(!following.On())return;
     auto& s=*Get(cl);const auto old=s.vp;if(first==0&&count==1)s.vp=vps[0];else s.vp={};
-    if(std::memcmp(&old,&s.vp,sizeof old)!=0){s.epoch={};s.dirty=true;}
+    if(std::memcmp(&old,&s.vp,sizeof old)!=0){s.epoch={};s.dirty=true;s.viewportPending=true;}
 }
 // The game's own scissor: it replaces AreaScissor's, so the next draw decides again.
 void Scissors(command_list* cl,uint32_t first,uint32_t count,const rect* rects){
@@ -538,16 +561,21 @@ void Scissors(command_list* cl,uint32_t first,uint32_t count,const rect* rects){
 bool ClearDepth(command_list* cl,resource_view dsv,const float* depth,const uint8_t* stencil,uint32_t count,const rect*){
     if(!edgeCulling.load(std::memory_order_relaxed)||!areaDrawing.load(std::memory_order_relaxed)||!depth||*depth!=0||count||!dsv.handle)return false;
     const auto area=DrawnArea::Unpack(drawnAreas[areaEye.load(std::memory_order_relaxed)&1].load(std::memory_order_relaxed));
-    const auto at=pictureAt.load(std::memory_order_relaxed);
-    if(area.corner<=0||!at)return false;
+    if(area.corner<=0)return false;
     auto* dev=cl->get_device();const auto buffer=resources::Resolve(dev,dsv);
     if(!buffer.handle||!IsEyeDepth(buffer.handle))return false;
+    uint64_t at=0;
+    {
+        std::shared_lock lock(depthLock);
+        for(const auto& entry:eyeDepths[areaEye.load(std::memory_order_relaxed)&1])
+            if(entry.resource.load()==buffer.handle){at=entry.pictureAt.load();break;}
+    }
+    if(!at||(at&65535)+(at>>32&65535)>screenW||(at>>16&65535)+(at>>48)>screenH)return false;
     const auto d=resources::Describe(dev,buffer);
     if(d.texture.width!=screenW||d.texture.height!=screenH)return false;
-    const auto corners=CornersOf(area,float(at&65535),float(at>>16&65535),float(at>>32&65535),float(at>>48));
-    static_assert(sizeof(AreaPixels)==sizeof(D3D12_RECT));
-    std::array<D3D12_RECT,std::tuple_size<decltype(corners.rects)>::value> marks;
-    for(int i=0;i<corners.count;++i){const auto& r=corners.rects[size_t(i)];marks[size_t(i)]={r.left,r.top,r.right,r.bottom};}
+    static thread_local CornerCache<D3D12_RECT> cache;
+    const auto& corners=cache.Get(area,float(at&65535),float(at>>16&65535),float(at>>32&65535),float(at>>48));
+    const auto& marks=corners.rects;
     if(!corners.count)return false;
     // This callback comes before the game's clear: done here, then the corners, and the game's own left out.
     auto* list=reinterpret_cast<ID3D12GraphicsCommandList*>(cl->get_native());
@@ -570,21 +598,45 @@ Coverage Classify(const State& s){
 }
 // Diagnostic counts do not need a contended atomic on every game draw.
 // At most 255 pending draws per recording thread cross a sample boundary.
-struct PendingCounts {uint32_t shaded=0,full=0,edgeClipped=0,wholeNoDepth=0,wholeOther=0;std::array<uint32_t,CoverageCount> world{};};
+struct PendingCounts {
+    uint32_t shaded=0,full=0,edgeClipped=0,wholeNoDepth=0,wholeOther=0;
+    std::array<uint32_t,CoverageCount> world{};
+    uint64_t triangles=0;
+    uint32_t lists=0,unknown=0;
+};
+std::atomic<uint64_t> triangles{0},lists{0},unknownDraws{0};
+void Topology(command_list* cl,uint32_t count,const dynamic_state* states,const uint32_t* values){
+    if(!profile::LensGpu()||!following.On()||!states||!values)return;
+    for(uint32_t i=0;i<count;++i)
+        if(states[i]==dynamic_state::primitive_topology)Get(cl)->topology=values[i];
+}
 thread_local PendingCounts pending;
-void Count(const State& s){
+void Count(const State& s,uint32_t vertices=0,uint32_t instances=0){
     if(s.hasMask)++pending.shaded;else ++pending.full;
     if(s.edgeClipped)++pending.edgeClipped;
     else if(s.eyeColor&&areaDrawing.load(std::memory_order_relaxed))++(!s.eyeColorDepth||(s.reject&RejectDepth)?pending.wholeNoDepth:pending.wholeOther);
-    if(s.world&&worldDrawing.load(std::memory_order_relaxed))++pending.world[Classify(s)];
+    if(s.world&&worldDrawing.load(std::memory_order_relaxed)){
+        ++pending.world[Classify(s)];
+        if(s.measureGeometry){
+            if(vertices&&instances&&s.topology==uint32_t(primitive_topology::triangle_list)){
+                pending.triangles+=uint64_t(vertices/3)*instances;
+                ++pending.lists;
+            }else ++pending.unknown;
+        }
+    }
     if(pending.shaded+pending.full<256)return;
     shadedDraws.fetch_add(pending.shaded,std::memory_order_relaxed);fullDraws.fetch_add(pending.full,std::memory_order_relaxed);
     edgeClippedDraws.fetch_add(pending.edgeClipped,std::memory_order_relaxed);
     wholeNoDepth.fetch_add(pending.wholeNoDepth,std::memory_order_relaxed);wholeOther.fetch_add(pending.wholeOther,std::memory_order_relaxed);
     for(int i=0;i<CoverageCount;++i)if(pending.world[i])worldDraws[i].fetch_add(pending.world[i],std::memory_order_relaxed);
+    if(pending.lists||pending.unknown){
+        triangles.fetch_add(pending.triangles,std::memory_order_relaxed);
+        lists.fetch_add(pending.lists,std::memory_order_relaxed);
+        unknownDraws.fetch_add(pending.unknown,std::memory_order_relaxed);
+    }
     pending={};
 }
-bool Draw(command_list* cl,uint32_t,uint32_t,uint32_t,uint32_t){
+bool Draw(command_list* cl,uint32_t vertices,uint32_t instances,uint32_t,uint32_t){
     if(!following.On())return false;
     FRAME_PROFILE_SAMPLED(FoveationDraw);
     auto& s=*Get(cl);
@@ -594,10 +646,10 @@ bool Draw(command_list* cl,uint32_t,uint32_t,uint32_t,uint32_t){
     // Bind callbacks only invalidate. Evaluate and set VRS once immediately
     // before the next draw, not again for every bind and every following draw.
     if(s.dirty||s.appliedEpoch!=maskEpoch.load(std::memory_order_relaxed)){AreaScissor(cl,s);Apply(cl,s);}
-    Count(s);
+    Count(s,vertices,instances);
     return false;
 }
-bool DrawIndexed(command_list* cl,uint32_t,uint32_t,uint32_t,int32_t,uint32_t){return Draw(cl,0,0,0,0);}
+bool DrawIndexed(command_list* cl,uint32_t indices,uint32_t instances,uint32_t,int32_t,uint32_t){return Draw(cl,indices,instances,0,0);}
 bool Indirect(command_list* cl,indirect_command type,resource,uint64_t,uint32_t,uint32_t){
     if(type==indirect_command::draw||type==indirect_command::draw_indexed)return Draw(cl,0,0,0,0);
     // Unknown indirect signatures/mesh pipelines cannot be classified safely: no shading rate. ReShade calls every
@@ -609,7 +661,7 @@ bool Indirect(command_list* cl,indirect_command type,resource,uint64_t,uint32_t,
     const auto reject=s.reject;s.reject|=RejectUnknown;Apply(cl,s);Count(s);s.reject=reject;s.dirty=true;return false;
 }
 bool Mesh(command_list* cl,uint32_t,uint32_t,uint32_t){return Indirect(cl,indirect_command::dispatch_mesh,{},0,0,0);}
-void Reset(command_list* cl){auto& s=*Get(cl);s.targets=s.world=s.hasMask=false;s.depthOnly=s.scissorKnown=s.edgeClipped=s.eyeColor=s.eyeColorDepth=s.eyeLight=false;s.reject=RejectUnknown;s.w=s.h=0;s.vp={};s.applied=nullptr;s.cached={};s.epoch={};s.appliedEpoch=s.pipeline=s.pipelineEpoch=0;s.dirty=true;s.followed=following.Stamp();}
+void Reset(command_list* cl){auto& s=*Get(cl);s.measureGeometry=profile::LensGpu();s.topology=0;s.eyeBuffer=0;s.viewportPending=false;s.targets=s.world=s.hasMask=false;s.depthOnly=s.scissorKnown=s.edgeClipped=s.eyeColor=s.eyeColorDepth=s.eyeLight=false;s.reject=RejectUnknown;s.w=s.h=0;s.vp={};s.applied=nullptr;s.cached={};s.epoch={};s.appliedEpoch=s.pipeline=s.pipelineEpoch=0;s.dirty=true;s.followed=following.Stamp();}
 void Destroy(command_list* cl){
     uint64_t ptr=0;cl->get_private_data(reinterpret_cast<const uint8_t*>(&stateId),&ptr);
     cl->set_private_data(reinterpret_cast<const uint8_t*>(&stateId),0);
@@ -622,12 +674,14 @@ void Register(void (*log)(const char*)) {
     reshade::register_event<reshade::addon_event::init_pipeline>(&PipelineCreated);
     reshade::register_event<reshade::addon_event::destroy_pipeline>(&PipelineDestroyed);
     reshade::register_event<reshade::addon_event::bind_pipeline>(&BindPipeline);
+    reshade::register_event<reshade::addon_event::bind_pipeline_states>(&Topology);
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(&BindTargets);
     reshade::register_event<reshade::addon_event::begin_render_pass>(&BeginPass);
     reshade::register_event<reshade::addon_event::end_render_pass>(&EndPass);
     reshade::register_event<reshade::addon_event::bind_viewports>(&Viewports);
     reshade::register_event<reshade::addon_event::bind_scissor_rects>(&Scissors);
     reshade::register_event<reshade::addon_event::clear_depth_stencil_view>(&ClearDepth);
+    reshade::register_event<reshade::addon_event::destroy_resource>(&ForgetDepth);
     reshade::register_event<reshade::addon_event::draw>(&Draw);
     reshade::register_event<reshade::addon_event::draw_indexed>(&DrawIndexed);
     reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(&Indirect);
@@ -680,6 +734,7 @@ void SetEffectAreas(int e,std::vector<EffectArea> areas){
 void Initialize(ID3D12Device* dev,ID3D12CommandQueue* q,uint32_t w,uint32_t h){
     std::lock_guard lock(maskLock);
     nativeDevice=dev;nativeQueue=q;screenW=w;screenH=h;vrs::Features f{};
+    ForgetDepth(nullptr,{});
     const bool supported=SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6,&f,sizeof f))&&f.tier>=2&&(f.tile==8||f.tile==16||f.tile==32);
     additionalRates=supported&&f.additionalRates;
     tile=f.tile;++maskEpoch;ready=supported;char line[200];std::snprintf(line,sizeof line,"Frame foveation: fixed VRS %s; tier %u tile %u; 1x1 center / %s periphery for opaque depth-tested world passes",
@@ -691,6 +746,7 @@ void BeginEye(int e,float cx,float cy,bool tracked,bool solid){following.EyePass
 void EndWorld(){const bool world=worldDrawing.exchange(false),edges=areaDrawing.exchange(false);if(world||edges)++maskEpoch;}
 void SetEdgeCulling(bool on){
     if(edgeCulling.exchange(on)==on)return;
+    ForgetDepth(nullptr,{});
     Follow();++maskEpoch;
 }
 bool EdgeCulling(){return edgeCulling.load(std::memory_order_relaxed);}
@@ -719,6 +775,13 @@ bool EdgeCullAreaNow(EdgeCullArea& out,bool other){
 }
 void Suspend(command_list* cl){auto& s=*Get(cl);s.targets=s.depthOnly=s.eyeColor=s.eyeColorDepth=s.eyeLight=false;AreaScissor(cl,s);Apply(cl,s);}
 Stats TakeStats(){
+    const auto direct=lists.exchange(0),unknown=unknownDraws.exchange(0),tris=triangles.exchange(0);
+    if(direct||unknown){
+        char line[200];
+        std::snprintf(line,sizeof line,"Frame lens geometry: %llu direct triangle lists submitted, %llu triangles including instances, %llu other or indirect draws omitted",
+            (unsigned long long)direct,(unsigned long long)tris,(unsigned long long)unknown);
+        Say(line);
+    }
     Stats s{shadedDraws.exchange(0),fullDraws.exchange(0),edgeClippedDraws.exchange(0),cornersMarked.exchange(0),wholeNoDepth.exchange(0),wholeOther.exchange(0)};
     for(int i=0;i<CoverageCount;++i)s.world[i]=worldDraws[i].exchange(0);
     return s;
