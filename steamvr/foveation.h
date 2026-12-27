@@ -50,7 +50,9 @@ bool Available();
 // by the first reason they stayed at full quality. CoveredBlended: see-through
 // draws that took their own edge rate.
 enum Coverage {Covered,TargetMismatch,UnknownPipeline,NoPixelShader,NoDepthTest,Blended,Multisample,ViewportOther,CoveredBlended,CoverageCount};
-struct Stats {uint32_t shadedDraws=0,fullDraws=0,edgeClippedDraws=0,cornersMarked=0;uint32_t world[CoverageCount]{};};
+// wholeNoDepth, wholeOther: with edge culling, draws into an eye's picture (or one of half its size) not clipped: without
+// a depth test, and for any other reason.
+struct Stats {uint32_t shadedDraws=0,fullDraws=0,edgeClippedDraws=0,cornersMarked=0,wholeNoDepth=0,wholeOther=0;uint32_t world[CoverageCount]{};};
 Stats TakeStats();
 // False while foveation, the see-through ladder and edge culling are all off: its draw callbacks return early and count nothing.
 bool Counting();
