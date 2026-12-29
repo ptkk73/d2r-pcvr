@@ -83,6 +83,7 @@ std::atomic<unsigned> lateParries{0};
 bool guardChecked=false;
 struct GuardShared {framevr::guard::State state;uint64_t session=0,at=0;float upm=1;bool eligible=false;
     bool claws=false;   // the guard is two claws crossed (guard::Crossed), not a shield
+    bool tome=false;    // the guard is a tome (guard::HeldUp): open, it leaves the game's own roll
     framevr::guard::Debug debug{};uint32_t debugMonster=UINT32_MAX;
     uint32_t blockMonster=UINT32_MAX;int32_t blockDurability=-1;};   // the last blocked melee hit, for a late parry
 std::mutex guardMutex;GuardShared guard;
@@ -1328,6 +1329,8 @@ Guard Incoming(uintptr_t attacker,uintptr_t defender,uint32_t& monster,bool& inR
             int(framevr::guard::Measured(p)),2*std::sqrt(framevr::math::Dot(p.halfRight,p.halfRight)),2*std::sqrt(framevr::math::Dot(p.halfUp,p.halfUp)));
         framevr::logging::Write(line);
     }
+    // A tome lowered or off the attack line takes nothing away: the game's own block chance, as before.
+    if(g.tome&&v==Verdict::Open)return Guard::Native;
     return v==Verdict::Parry?Guard::Parry:v==Verdict::Block?Guard::Block:Guard::Open;
 }
 // Item wear, from the game's own code (dump of this build, SUnitDmg.cpp,
@@ -1780,7 +1783,7 @@ void ConfirmParry(uint64_t swing) {
     ++guardParries;++earlyParries;framevr::ShieldGuardImpact(true);
 }
 void PublishGuard(uint64_t session,bool eligible,bool posed,const framevr::guard::Pose& pose,
-                  bool handOk,bool leftShield,bool claws) {
+                  bool handOk,bool leftShield,bool claws,bool tome) {
     const auto now=GetTickCount64();const auto t=GuardTuning();
     uint64_t lateAfter=0;bool late=false,raised=false,newSwing=false,missed=false;
     uint32_t lateMonster=UINT32_MAX;int32_t lateDurability=-1;   // a late parry to queue (UINT32_MAX = none)
@@ -1809,7 +1812,7 @@ void PublishGuard(uint64_t session,bool eligible,bool posed,const framevr::guard
     }
     // A parry swing whose window ran out unspent: tell the shield hand, once.
     if(eligible&&guardEnabled.load(std::memory_order_relaxed)&&framevr::guard::ParryMissed(guard.state,now,t)){missed=true;++parryMisses;}
-    guard.claws=eligible&&claws;
+    guard.claws=eligible&&claws;guard.tome=eligible&&tome;
     guard.session=session;guard.eligible=eligible;guard.upm=std::max(1.f,guard.state.surface.unitsPerMetre);guard.at=now;
     raised=eligible&&guard.state.raised;
     // Trace: where the posed shield sits relative to the body, every 2 s, so a

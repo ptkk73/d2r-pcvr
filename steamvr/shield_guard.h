@@ -82,6 +82,28 @@ inline bool Crossed(const Pose& offhand,Vec offBlade,Vec mainBlade,Vec mainHand,
     if(!Valid(p))return false;
     out=p;return gap<=ClawsTogether;
 }
+// A Warlock's tome (grimoire). To the game it is a shield (ItemTypes grim is a shld, with a block chance in
+// armor.txt), so a raised one is a guard. Told by its base code, wa1-wa9 and waa-waf: the item bank gamestate
+// reads types from lists the fifteen without a type.
+inline bool TomeCode(const char* code) {
+    if(!code||code[0]!='w'||code[1]!='a')return false;
+    const char n=code[2];
+    return ((n>='1'&&n<='9')||(n>='a'&&n<='f'))&&(code[3]==' '||!code[3]);
+}
+// The tome's guard: held in the hand (it is not strapped to the arm), so its surface is at the hand, facing out
+// from the eyes however the book is turned, and is judged as a shield's attachment-only fallback is. hand: the
+// wrist holding it, as FromAttachment gave it. False with the hand over the head or against the chest.
+inline bool HeldUp(const Pose& hand,Pose& out) {
+    out={};
+    if(!Valid(hand))return false;
+    const Vec ahead{hand.center.x-hand.eye.x,0,hand.center.z-hand.eye.z};
+    const float reach=std::hypot(ahead.x,ahead.z);
+    if(!(reach>.05f))return false;
+    Pose p=hand;
+    p.halfRight=p.halfUp={};p.coverScale=1;p.normal=ahead*(1/reach);
+    if(!Valid(p))return false;
+    out=p;return true;
+}
 struct Tuning {
     // Block: the shield hand up in front of the chest. Measured from the head in
     // its turn only (the view, without pitch or roll): metres, x right, y up,

@@ -61,6 +61,7 @@
 #include "../steamvr/dual_wield.h"
 #include "../steamvr/weapon_blood.h"
 #include "../steamvr/weapon_reach.h"
+#include "../steamvr/shield_guard.h"
 #include "../steamvr/quest_smash.h"
 #include "../steamvr/cinema_screen.h"
 #include <mutex>
@@ -446,6 +447,7 @@ std::atomic<uint32_t> g_from{0};
 std::atomic<uint32_t> g_shieldCode{0},g_shieldVariant{0},g_surfaceCode[2]{},g_etherealId[2]{};
 std::atomic<uint32_t> g_flails{0};   // bit 0: body location 4 holds a flail, bit 1: 5; bit 2: the hand the kind came from (g_from) does
 std::atomic<bool> g_leftShield{false};
+std::atomic<bool> g_leftTome{false};   // a Warlock's tome in either hand slot (guard::TomeCode)
 std::mutex g_meleeEquipmentMutex;framevr::dualwield::Equipment g_meleeEquipment;
 std::vector<uint32_t> g_shieldTypes;
 std::vector<uint32_t> g_potionTypes;            // ItemTypes tpot: the throwing potions (PotionHands)
@@ -805,7 +807,7 @@ void __cdecl ReadItems(const PluginContext* ctx, void* token) noexcept {
         g_weapon.store(D2RVR_WEAPON_UNKNOWN);
         g_type.store(D2RVR_TYPE_UNKNOWN);
         g_held.store(0);
-        g_leftShield=false;g_shieldCode.store(0);
+        g_leftShield=false;g_leftTome=false;g_shieldCode.store(0);
         g_potionHeld=0;g_potionCode[0]=0;g_potionCode[1]=0;
         {std::lock_guard lock(g_meleeEquipmentMutex);g_meleeEquipment={};}
         g_flails.store(0);
@@ -903,6 +905,8 @@ void __cdecl ReadItems(const PluginContext* ctx, void* token) noexcept {
     // The tracked shield is on the left wrist even when the SDK reports it
     // in body location 4 (observed with the development Paladin).
     g_leftShield=IsShield(code[0])||IsShield(code[1]);
+    // A tome guards as a shield does but is no shield elsewhere: it is not strapped to the arm and does not bash.
+    g_leftTome=!g_leftShield.load()&&(framevr::guard::TomeCode(code[0].c_str())||framevr::guard::TomeCode(code[1].c_str()));
     const int shieldSlot=IsShield(code[0])?0:1;
     const auto& shieldCode=code[shieldSlot];
     g_shieldVariant.store(g_leftShield.load()?shieldVariant[shieldSlot]:0);
@@ -1489,6 +1493,7 @@ uint32_t WeaponSet() { return g_set.load(); }
 uint32_t WeaponType() { return g_type.load(); }
 uint32_t HandsHeld() { return g_held.load(); }
 bool LeftShield() {return g_leftShield.load();}
+bool LeftTome() {return g_leftTome.load();}
 uint32_t PotionHands() {return g_potionHeld.load();}
 uint32_t ThrowingPotionCode(int hand) {return hand==0||hand==1?g_potionCode[hand].load():0u;}
 uint32_t TwoHanded() { return g_two.load(); }

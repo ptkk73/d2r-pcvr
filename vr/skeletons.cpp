@@ -641,6 +641,8 @@ MeleeWeaponPose g_shieldPose{},g_offhandPose{};ULONGLONG g_shieldAt=0,g_offhandA
 framevr::guard::Pose g_shieldGuardPose{};
 // Two claws as a guard (guard::Crossed), under g_gunBoneLock.
 struct ClawGuard {framevr::guard::Pose pose{};bool crossed=false;float apart=0;uint32_t generation=0;} g_clawGuard;
+// A tome as a guard (guard::HeldUp), under g_gunBoneLock.
+struct TomeGuard {framevr::guard::Pose pose{};uint32_t generation=0;} g_tomeGuard;
 struct ShieldContext {
     framevr::guard::Pose pose{};V3 player{};uintptr_t hero=0;
     uint32_t generation=0,equipment=0;uint64_t session=0;
@@ -3584,7 +3586,20 @@ void PoseBody(Posed& posed, const Hero& h, const Input& given, float legHold) {
                 }
             }
         }
-        AcquireSRWLockExclusive(&g_gunBoneLock);g_clawGuard=clawGuard;ReleaseSRWLockExclusive(&g_gunBoneLock);
+        // A tome in the off hand: the guard is where the hand holding it is, from this same pose.
+        TomeGuard tomeGuard{};HeroXform tomeHx;Mat tomeModel;
+        const int tomeHand=h.hand[offArm];
+        if(in.leftTome&&in.mode==2&&!h.form&&in.haveEye&&in.havePoseStamp&&(in.handsValid&(1u<<offArm))&&tomeHand>=0&&tomeHand<n&&
+           HeroOf(posed,&tomeHx,&tomeModel)&&(tomeHx.parent&0xFFFFFu)==0xFFFFFu) {
+            const float modelUpm=framevr::body::UnitsPerMetre(h.eyeY>0?h.eyeY:in.eyeModel[1],in.userHeadM,in.scale);
+            const Mat world=Mul(newW[tomeHand],tomeModel);
+            framevr::guard::Pose wrist;
+            if(framevr::guard::FromAttachment(world.m,tomeModel.m,{in.eyeModel[0],in.eyeModel[1],in.eyeModel[2]},
+                   {in.hand[offArm][0],in.hand[offArm][1],in.hand[offArm][2]},modelUpm,GetTickCount64(),in.worldEpoch,wrist)&&
+               framevr::guard::HeldUp(wrist,tomeGuard.pose))
+                tomeGuard.generation=HeroGen();
+        }
+        AcquireSRWLockExclusive(&g_gunBoneLock);g_clawGuard=clawGuard;g_tomeGuard=tomeGuard;ReleaseSRWLockExclusive(&g_gunBoneLock);
         // a grafted form's paws are its weapons: PublishClaws writes the off hand once this pass is drawn
         if(!(graft&&in.mode==2)){AcquireSRWLockExclusive(&g_gunBoneLock);g_offhandPose=offhand;g_offhandAt=offAt;ReleaseSRWLockExclusive(&g_gunBoneLock);}
         MeleeWeaponPose shieldPose{};framevr::guard::Pose guardPose{};ULONGLONG at=0;HeroXform hx;Mat model,attachWorld{};
@@ -5924,6 +5939,12 @@ bool ClawGuardPose(framevr::guard::Pose& out,bool& crossed,float& apart) {
     const auto now=GetTickCount64();
     if(!claw.pose.at||now<claw.pose.at||now-claw.pose.at>100||claw.generation!=HeroGen())return false;
     out=claw.pose;crossed=claw.crossed;apart=claw.apart;return true;
+}
+bool TomeGuardPose(framevr::guard::Pose& out) {
+    AcquireSRWLockShared(&g_gunBoneLock);const auto tome=g_tomeGuard;ReleaseSRWLockShared(&g_gunBoneLock);
+    const auto now=GetTickCount64();
+    if(!tome.pose.at||now<tome.pose.at||now-tome.pose.at>100||tome.generation!=HeroGen())return false;
+    out=tome.pose;return true;
 }
 bool ShieldGuardPose(framevr::guard::Pose& out) {
     AcquireSRWLockShared(&g_gunBoneLock);auto pose=g_shieldGuardPose;const auto generation=g_shieldPose.heroGeneration;

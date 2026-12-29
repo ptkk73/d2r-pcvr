@@ -49,6 +49,10 @@ Parries retain their diagonal motion and timing requirements. Guard strain only
 changes the visor effect; it does not turn blocking off. Shield bashes have a
 separate motion/skill path.
 
+A Warlock's tome guards too, from the hand holding it, and leaves the game's own
+roll when it does not cover the blow: see "Blocking with a tome" in
+[GAMEPLAY.md](../steamvr/GAMEPLAY.md).
+
 ## Investigation and verification limits
 
 The original owner session recorded 13 blocks, 34 open outcomes and one native

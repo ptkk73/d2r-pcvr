@@ -131,7 +131,7 @@ namespace gamestate { bool ToggleMenus(); }
 namespace gamestate { uint32_t MenuEpoch(); }
 namespace gamestate { void Init(const D2RL::PluginContext* ctx); void Tick(); uint32_t WeaponClass(); uint32_t WeaponSet(); uint32_t WeaponType(); uint32_t HandsHeld(); uint32_t TwoHanded(); uint32_t WeaponHand(); uint32_t HandsKey(); bool MenuOpen(); int ObjectLight(uint32_t txt, uint32_t mode, float rgb[3]); uint64_t LocalPlayer(); void SetViewMode(uint32_t mode); bool AutoMapOpen(); bool SetAutoMap(bool open); void PollPlate(); bool PlateRect(int32_t out[4]); }
 namespace gamestate { void KeepNpcBoxOnCanvas(); }   // d2rcam::SetBeforePanels
-namespace gamestate {bool LeftShield();}
+namespace gamestate {bool LeftShield();bool LeftTome();}
 #ifdef D2RVR_NATIVE_OPENXR
 #include "dual_wield.h"
 #include "weapon_reach.h"
@@ -10471,7 +10471,15 @@ void ShieldGuardTick() {
     // No shield, a claw in each hand: the two crossed in front are the guard (guard::Crossed; owner, 2026-11-10:
     // "Assassin should be able to block using her claws"). Uncrossed, the game's own roll stands (Weapon Block).
     bool claws=false;
-    if(guardable&&!gamestate::LeftShield()) {
+    // A Warlock's tome: held up, it blocks as a shield does; where it does not cover the blow, the game's own roll stands.
+    const bool tome=guardable&&gamestate::LeftTome();
+    if(tome){posed=skel::TomeGuardPose(pose)&&pose.epoch==epoch;eligible=true;}
+    static bool tomeWas=false;
+    if(gamestate::LeftTome()!=tomeWas) {
+        tomeWas=!tomeWas;
+        framevr::logging::Write(tomeWas?"Frame guard tome: in hand - held up it guards, else the game's own roll":"Frame guard tome: put away");
+    }
+    if(guardable&&!gamestate::LeftShield()&&!tome) {
         bool crossed=false;float apart=0;
         claws=skel::ClawGuardPose(pose,crossed,apart)&&pose.epoch==epoch&&crossed;
         eligible=posed=claws;
@@ -10499,7 +10507,7 @@ void ShieldGuardTick() {
     const D2RVR_Shared* sh=g_shared;
     // The shield is the off hand's: the left arm, or the right one in left-handed play (hand_role.h).
     const bool handOk=sh&&sh->version==D2RVR_SHARED_VERSION&&sh->headValid&&(sh->handsValid&HandBit(1));
-    combat::PublishGuard(gamestate::LocalPlayer(),eligible,posed,pose,handOk,framevr::HandSide(1)==1,claws);
+    combat::PublishGuard(gamestate::LocalPlayer(),eligible,posed,pose,handOk,framevr::HandSide(1)==1,claws,tome);
 }
 #endif
 
@@ -10687,6 +10695,7 @@ void PushArms() {
     in.weaponType = (int)gamestate::WeaponType();
 #ifdef D2RVR_NATIVE_OPENXR
     in.leftShield=on&&gamestate::LeftShield();
+    in.leftTome=on&&gamestate::LeftTome();
 #endif
     in.weaponSide = (int)gamestate::WeaponHand();
     // (a bow sits on the left wrist, its quiver in either slot)

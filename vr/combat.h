@@ -116,8 +116,9 @@ void ConfigureRiposte(float bonus,uint32_t windowMs,float volume,const wchar_t* 
 // UI thread: one completed shield pose, including its calibrated scale and
 // timestamp. Latest tracking can invalidate it; coverage never follows gaze.
 // claws: the guard is an Assassin's two claws crossed (guard::Crossed), not a shield.
+// tome: the guard is a Warlock's tome (guard::HeldUp); a blow it does not cover keeps the game's own roll.
 void PublishGuard(uint64_t session,bool eligible,bool posed,const framevr::guard::Pose& pose,
-                  bool handOk,bool leftShield,bool claws=false);
+                  bool handOk,bool leftShield,bool claws=false,bool tome=false);
 bool ReadGuardDebug(framevr::guard::Debug& out);
 void Install();
 void Report();

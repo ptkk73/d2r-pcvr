@@ -89,6 +89,26 @@ int main() {
         assert(ContactFactor(missile.Address(),player.Address())<1);
         incomingHit={};
     }
+    {   // A tome held up blocks through the game's roll as a shield does; lowered or off the attack line it leaves
+        // the game's own roll (9: the fixture's native result with no verdict forced).
+        const auto tome=[&](framevr::math::Vec hand,framevr::math::Vec center) {
+            assert(ObserveUiPlayer(player.Address(),fixture::session));guard={};
+            const framevr::guard::Pose wrist{center,{1,0,0},{0,1.7f,0},hand,2,GetTickCount64(),1};
+            framevr::guard::Pose pose;assert(framevr::guard::HeldUp(wrist,pose));
+            PublishGuard(fixture::session,true,true,pose,true,true,false,true);
+        };
+        auto taps=fixture::impacts;
+        tome({-.12f,-.35f,-.35f},{-.12f,1.35f,-.35f});assert(guard.tome&&block()==1&&fixture::impacts==taps+1);
+        taps=fixture::impacts;
+        tome({-.2f,-.8f,-.1f},{-.2f,.9f,-.1f});assert(block()==9&&fixture::impacts==taps);
+        tome({-.12f,-.35f,-.35f},{-.12f,1.35f,-.35f});guard.state.surface.center.x=-.8f;assert(block()==9&&fixture::impacts==taps);
+        // No block chance in the game (its roll never runs): no block and no feedback, held up or not.
+        fixture::serve=false;const unsigned unserved=guardUnserved;
+        tome({-.12f,-.35f,-.35f},{-.12f,1.35f,-.35f});assert(block()==9&&fixture::impacts==taps);
+        fixture::serve=true;guardUnserved=unserved;
+        guardRejections[size_t(framevr::guard::Rejection::TooLow)]=0;   // counted below
+        prime();assert(!guard.tome);
+    }
     // Movement never grants a guard by itself; hand and view rules still apply.
     player.Put(0xc,3u);prime();
     auto lowered=guard.state.surface;lowered.hand={-.2f,-.8f,0};

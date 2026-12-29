@@ -115,6 +115,7 @@ struct Input {
     bool attacking = false;     // a skill button is down: no grip is taken from the animation then
     float weaponAdj[6] = {};
     bool leftShield=false;
+    bool leftTome=false;        // the off hand holds a Warlock's tome: a guard (guard::HeldUp), drawn where the game has it
     bool leftNoWeapon=false;    // the off hand holds something that is no weapon (a Warlock's grimoire): left where the game has it
     // Left-handed play (steamvr/hand_role.h, #307), mode 2 and a mirrored weapon kind only: the item on
     // R_weapon_attach (the main weapon) is held by the LEFT hand, the item on L_weapon_attach (a second
@@ -278,6 +279,8 @@ bool ShieldGuardPose(framevr::guard::Pose& out);
 // An Assassin's two claws as a guard (guard::Crossed): the pose between them, whether they are crossed, and how
 // far apart the blades are (m). False without a claw in each hand or a fresh pose.
 bool ClawGuardPose(framevr::guard::Pose& out,bool& crossed,float& apart);
+// A Warlock's tome as a guard (guard::HeldUp); false when none is held or its pose is stale.
+bool TomeGuardPose(framevr::guard::Pose& out);
 bool CrossbowPose(framevr::crossbow::Pose& out);
 // Called after the game's complete attachment/world transform is evaluated.
 void CrossbowRendered(uint32_t entity,uintptr_t component,uintptr_t matrix);

@@ -324,6 +324,11 @@ and the other absorb skills soak and drain at the original game's average rate.
   your armor when you are struck (about 2% a block), but only the shield
   wears; the rest of your armor wears only from hits that land. A parry
   spares it.
+  A Necromancer's shrunken head is a shield in all of this.
+- **Tome (Warlock):** hold the book up between you and the attacker to block
+  as with a shield, whichever way its cover is turned. It parries, wears and
+  strains your guard like one. Lowered or held off the attack line, the book
+  keeps the game's own random block chance.
 - **Parry:** as a melee attack comes in, swing the shield diagonally across
   your view (lower right to upper left with a left-hand shield) as the blow
   comes down at you, from late in its wind-up until just after the blow meets

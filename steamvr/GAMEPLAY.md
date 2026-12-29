@@ -3129,6 +3129,24 @@ and unblockable attacks still land. With the claws apart the game's own roll sta
 nothing. The block sound, the controller tap and guard strain are the shield's; the claws do not wear.
 The log notes each change (`Frame guard claws:`).
 
+### Blocking with a tome (Unleashed)
+
+To the game a Warlock's tome (grimoire) is a shield: ItemTypes `grim` is a `shld`, and armor.txt gives its
+fifteen bases a block of 3 to 12, as the Necromancer's heads. The mod knew only shields, Paladin shields and
+heads, so a raised tome was no guard. It is now (`guard::TomeCode`, `guard::HeldUp`): the game's own block roll
+takes the verdict as for a shield, with its sound, controller tap, wear, parry and guard strain.
+
+- The guard is at the hand holding the book and faces out from the eyes however the book is turned, with the
+  attachment fallback's coverage (60 degrees, 45 cm to a side) and the shield's height limits.
+- Lowered, or where it does not cover the blow, the game's own roll stands, as with claws apart: a tome never
+  blocks less than before.
+- If the game has no block chance to roll (too little Dexterity for the level), a raised tome blocks nothing.
+- It is a shield for blocking alone: where it is drawn, Smite and bashes, stains and held items colliding are
+  unchanged. Heads take the shield's path in full. Classic keeps the native rules.
+- The bases are told by code: the item bank `gamestate.cpp` reads types from (LoD) lists them without a type.
+
+Log: `Frame guard tome:` when one is taken up or put away; `[debug] guard_trace=1` has each blow.
+
 ### Druid shapeshift gestures
 
 A Druid changes form by performing the transformation with both grips held, in

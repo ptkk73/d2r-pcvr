@@ -442,5 +442,24 @@ int main() {
         Pose none;
         if(Crossed(off,{0,1.9f,0},{0,1.9f,.02f},mainHand,none)||Crossed({},{-.06f,1.30f,-.36f},{.06f,1.30f,-.36f},mainHand,none)){std::puts("FAIL: over the head, or with no claw pose, there is none");return 1;}
     }
-    std::puts("Shield guard: rendered bounds, coverage, calibration, movement, parries, debug placement, expiry, the right-arm shield and crossed claws passed");
+    {   // a Warlock's tome held up
+        for(const char* c:{"wa1 ","wa9 ","waa ","waf ","wa5"})Check(TomeCode(c),"every tome base is a tome");
+        for(const char* c:{"wax ","wa0 ","wag ","wnd ","ne1 ","buc ","wa","wa1x",""})Check(!TomeCode(c),"a war axe, a wand, a head and a shield are no tomes");
+        Check(!TomeCode(nullptr),"nothing held is no tome");
+        const Tuning t;
+        Pose wrist;wrist.center={-.12f,1.30f,-.38f};wrist.eye={0,1.65f,0};wrist.hand={-.12f,-.35f,-.38f};wrist.unitsPerMetre=4;wrist.at=1000;wrist.epoch=7;
+        for(const Vec turned:{Vec{1,0,0},Vec{0,1,0},Vec{0,0,1}}) {   // however the book is turned in the hand
+            wrist.normal=turned;Pose tome;
+            Check(HeldUp(wrist,tome)&&!Measured(tome)&&tome.normal.z<-.9f&&tome.normal.y==0&&tome.at==1000&&tome.epoch==7,"a tome faces out from the eyes");
+            State s;framevr::guard::Update(s,tome,true,true,1010,true,t);
+            Check(s.raised&&Judge(s,{0,0,-1.5f},1020,t)==Verdict::Block,"a tome held up blocks an attacker in front");
+            Check(Judge(s,{0,0,1.5f},1020,t)==Verdict::Open&&Judge(s,{1.5f,0,.2f},1020,t)==Verdict::Open,"but not one behind or at the side");
+        }
+        Pose low=wrist,tome;low.center={-.25f,.90f,-.10f};low.hand={-.25f,-.75f,-.10f};
+        State hang;Check(HeldUp(low,tome),"a hanging hand still has a pose");framevr::guard::Update(hang,tome,true,true,1010,true,t);
+        Check(!hang.raised,"a tome hanging at the side is no guard");
+        Pose over=wrist;over.center={0,2.f,.02f};
+        Check(!HeldUp(over,tome)&&!HeldUp({},tome),"over the head, or with no pose, there is none");
+    }
+    std::puts("Shield guard: rendered bounds, coverage, calibration, movement, parries, debug placement, expiry, the right-arm shield, crossed claws and a tome passed");
 }
