@@ -2113,6 +2113,32 @@ applies it.
   excluded: <reasons>`. The fastest touch is the quickest first touch's closing
   speed in those ten seconds, which is the evidence for tuning the knock.
 
+### Swing sound
+
+A physical swing runs no native attack animation, so the game never played its
+swish. `[gameplay] swing_sound` (1 by default, 0 is silent) plays it at the hero
+when the weapon's tip reaches `swing_sound_speed` (6 m/s by default, 1 or more),
+once per swing and again on the backswing, whether or not anything is hit. It never
+changes what hits: that is Swing speed to hit, with its own threshold. Pure logic
+and its fixtures: `swing_sound.h`, `swing_sound_test.cpp`.
+
+- **Which sound.** The game's own `sounds.txt` groups, so it picks the variant and
+  its volume sliders apply: 262 for a weapon in one hand, 280 for two-handed weapons,
+  staves, spears and polearms, 292 for their fast stab. The game's sound call takes
+  no volume, so these are its quiet swishes (108-142 of 255); the large one-handed
+  (268), stave (274) and one-handed stab (286) groups are louder.
+- **Never doubled.** A strike that casts a skill (Frenzy, Double Swing, Zeal ...)
+  runs no attack animation, so the game adds no swing sound; a skill's own cast
+  sound (Zeal, Sacrifice, Impale) still plays when it lands. While a trigger or
+  button attack's animation runs, the game sounds it and this stays silent. Two
+  weapons swung within 0.1 s of each other make one swish.
+- **Speed.** Measured in tracking space from the controller and the drawn weapon's
+  axis, so walking, stick turns and rolling the weapon make no sound.
+- **Left out.** Fists, bows, crossbows, a Druid form, the shield, menus, and whenever
+  the weapon cannot strike (a trigger held, a throw or potion in hand).
+- **Log.** `Frame swing sound: hand=0 swing 8.4 m/s (from 6.0), row 262`, at most
+  once a second: the evidence for tuning the threshold.
+
 ### Weapons hit walls
 
 **VR Settings > Gameplay > Physics > Props > Weapons hit walls** (`[gameplay]
