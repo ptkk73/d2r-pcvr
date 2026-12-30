@@ -1288,7 +1288,8 @@ void LoadSettings() {
         const auto style=framevr::leather::NormalizeStyle(IniF(L"interactions",L"leather_menu",1));
         framevr::ConfigureLeatherMenu(style!=framevr::leather::Style::Off,IniF(L"interactions",L"leather_menu_width",framevr::leather::DefaultMenuWidth),
             IniF(L"interactions",L"leather_tilt",framevr::leather::DefaultTilt),IniB(L"interactions",L"leather_world",true),
-            IniB(L"interactions",L"leather_backdrop",false),style==framevr::leather::Style::Hide);
+            IniB(L"interactions",L"leather_backdrop",false),style==framevr::leather::Style::Hide,
+            IniF(L"interactions",L"leather_auto_close",framevr::leather::DefaultAutoClose));
     }
     projectiles::Configure(IniB(L"gameplay",L"motion_controls",false),IniF(L"gameplay",L"arrow_speed",2.f),IniB(L"gameplay",L"arrow_direct_release",true));
     // Movement speed (VR Settings > Comfort > Moving): % of the way from the no-gear base run speed to the gear's (-10 walks).
@@ -10415,7 +10416,7 @@ void MeleeContactHand(int hand) {
     // no melee weapon; its lane runs only while the input thread marks the string not drawn (bowBash).
     const bool bow=hand==1&&gamestate::WeaponType()==D2RVR_TYPE_BOW;
     if(!g_enabled.load()||!g_inWorld.load()||ThirdPerson()||Overhead()||!g_eyeOk.load()||
-       gamestate::MenuOpen()||!skel::MeleeWeapon(pose,hand)||(!pose.weaponType&&!bow)||pose.worldEpoch!=g_meleeTurnEpoch.load()||
+       (gamestate::MenuOpen()&&!(hand==0&&framevr::MenuMelee()))||!skel::MeleeWeapon(pose,hand)||(!pose.weaponType&&!bow)||pose.worldEpoch!=g_meleeTurnEpoch.load()||
        !framevr::MeleeSample(pose.poseStamp,sample,hand)||sample.bowBash!=bow) {
         melee::CancelWeapon(hand);framevr::BottleWeapon(hand,nullptr);return;
     }
