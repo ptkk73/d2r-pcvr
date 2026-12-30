@@ -49,6 +49,7 @@
 #include "../steamvr/strike_skills.h"
 #include "../steamvr/bow_bash.h"
 #include "../steamvr/weapon_heft.h"
+#include "../steamvr/swing_power.h"
 #include "../steamvr/hit_reactions.h"
 #include "../steamvr/haptic_impact.h"
 namespace gamestate {framevr::dualwield::Equipment MeleeEquipment();uint64_t LocalPlayer();bool MenuOpen();bool LeftShield();uint32_t HandsKey();uint32_t WeaponSet();
@@ -126,6 +127,7 @@ enum OnHitReason {OnHitAllowed,OnHitUnknownCycle,OnHitRiposte,OnHitNotFull,OnHit
 std::array<std::atomic<unsigned>,OnHitReasons> onHitWhy{};
 // Per-hand history lives in PlayerCombat.
 std::mutex queueMutex;std::array<Engine,3> engines;HitSet shieldHits;
+framevr::swingpower::Curve powerCurve;   // swing_power.h; under queueMutex
 using Request=breakables::Strike;
 std::array<Request,24> requests;size_t count=0;
 std::array<Sample,3> current;uint64_t inputSession=0;framevr::CallbackTicket callback;
@@ -1262,7 +1264,11 @@ void ResolveContacts(const Request* batch,size_t n,const Server& local,uintptr_t
                             ++heftContacts;heftShareSum+=unsigned(heft*1000+.5f);heftNeedMm=unsigned(r.sample.heft*1000+.5f);
                             if(heft<1){++heftLighter;if(const unsigned v=unsigned(heft*1000+.5f);v<heftLowest.load())heftLowest=v;}
                         }
-                        const float swingRecoverySaved=combat::SwingRecovery(recovery*cleave*heft);
+                        // Swing power (swing_power.h, experimental, off by default: always 1): the hand's speed decides how
+                        // hard the stroke lands, its first landed contact for every creature it reaches. Steal follows it.
+                        const float power=attackSpeed.load()||!r.sample.swingPower?1.f:strokeStart?framevr::swingpower::Bounded(r.sweep.power):state.strokePower;
+                        const float swingPowerSaved=combat::SwingPower(power);
+                        const float swingRecoverySaved=combat::SwingRecovery(recovery*cleave*heft*power);
                         // Hit reactions (hit_reactions.h, Unleashed): what this stroke's force asks of this monster.
                         // Its own native hit carries it (combat.cpp ApplyDamage); a gated stroke carries none, a
                         // contact the native roll would have missed carries it like a hit.
@@ -1270,7 +1276,7 @@ void ResolveContacts(const Request* batch,size_t n,const Server& local,uintptr_t
                         if(r.sample.reactions&&!attackSpeed.load()) {
                             using namespace framevr::hitreact;
                             rank=combat::MonsterRank(unit);modes=ModeMask(unit,header[1]);
-                            force=Force(r.sweep.travel,r.sample.weight,recovery*cleave*heft);
+                            force=Force(r.sweep.travel,r.sample.weight,recovery*cleave*heft*power);
                             // A monster with no knockback animation only staggers; one with no GetHit never reacts.
                             uint8_t wanted=r.sample.reactions;
                             if(!(modes&(1u<<13)))wanted&=uint8_t(~Knockback);
@@ -1326,7 +1332,7 @@ void ResolveContacts(const Request* batch,size_t n,const Server& local,uintptr_t
                                     }
                                     if(strike==StrikeOutcome::Cast&&framevr::strikeskills::MultiHit(strikeSkill)) {
                                         sequence.Begin(r.session,strikeSkill,r.sample.skillOwner,shape,castHits,handCycle,GetTickCount64(),header[2]);
-                                        SetSequenceDue(sequence.DueAt());++sequenceCasts;
+                                        SetSequenceDue(sequence.DueAt());++sequenceCasts;localCombat.castPower=power;
                                         if(strikeSkill==framevr::strikeskills::Zeal)ZealStruck(unit,header[2]);
                                     }
                                 } else ++strikeBasic;
@@ -1371,6 +1377,7 @@ void ResolveContacts(const Request* batch,size_t n,const Server& local,uintptr_t
                             ++onHitWhy[riposte?OnHitRiposte:onHit==combat::OnHit::CleaveFollowUp?OnHitCleave:
                                        onHit==combat::OnHit::NotFullCycle?OnHitNotFull:cycle?OnHitAllowed:OnHitUnknownCycle];
                         combat::SwingRecovery(swingRecoverySaved);
+                        combat::SwingPower(swingPowerSaved);
                         combat::SwingFirst(swingFirstSaved);
                         combat::PhysicalSwing(swing);
                         combat::NativeRolls(rolls);
@@ -1388,9 +1395,18 @@ void ResolveContacts(const Request* batch,size_t n,const Server& local,uintptr_t
                         if(contact.resolved&&strokeStart){
                             recoveryState.Landed(r.session,r.at,cycle);
                             if(strokeFull)fullState.Landed(r.session,r.at,cycle);   // only a full-cycle stroke moves the breakpoint
-                            state.strokeSession=r.session;state.strokeId=r.sweep.stroke;state.strokeRecovery=recovery;state.strokeFull=strokeFull;
+                            state.strokeSession=r.session;state.strokeId=r.sweep.stroke;state.strokeRecovery=recovery;state.strokeFull=strokeFull;state.strokePower=power;
                         }
                         if(contact.resolved&&cleaveTracked)++state.cleaveLanded;
+                        if(contact.accepted&&r.sample.swingPower&&!attackSpeed.load()) {
+                            // Every hit while Swing power is on: what its speeds are tuned from. A riposte is always clean.
+                            char line[360];snprintf(line,sizeof line,
+                                "Frame swing power: %s %s hand=%.2f m/s -> x%.2f (%s %.1f m/s, hand travel %.2f m) monster %u, %s, beat share %.2f, cleave %.2f, heft %.2f -> x%.2f in all%s%s",
+                                r.sample.handIndex?"left":"right",r.sweep.thrust?"stab":"swing",r.sweep.handSpeed,power,claws?"claw":"weapon",r.sweep.speed,r.sweep.travel,
+                                header[2],strokeStart?strokeFull?"full beat":dualHit2?"second hit of a dual cast":"between beats":"same swing, further monster",
+                                recovery,cleave,heft,recovery*cleave*heft*power,strike==StrikeOutcome::Cast?", skill cast":"",remoteInput?", joined player":"");
+                            framevr::logging::Write(line);
+                        }
                         if(trace.load()) {
                             // "cast 1/5": Fury or Zeal, hit 1 of its count (SequenceHit logs the rest).
                             char tag[64];
@@ -2164,6 +2180,7 @@ void CancelWeapon(int hand) {std::lock_guard lock(queueMutex);const int lane=han
 bool ShieldReady(){return smiteReady.load();}
 void ConfigureAttackSpeed(bool enabled,bool traceHits){attackSpeed=enabled;trace=traceHits;}
 void ConfigureSwingRecovery(bool on,float curve,float grace){swingRecovery=on;recoveryCurve=curve;recoveryGrace=grace;}
+void ConfigureSwingPower(framevr::swingpower::Curve curve){curve=framevr::swingpower::Normalize(curve);std::lock_guard lock(queueMutex);powerCurve=curve;}
 void ConfigureCleave(float step,float floor){cleaveStep=step;cleaveFloor=floor;}
 void ConfigureAttackRating(bool native){attackRating=native;combat::ConfigureMeleeRolls(native);}
 void ConfigurePlayerFlinch(bool native){noFlinch=!native;}
@@ -2223,6 +2240,7 @@ ButtonStroke ButtonHit(uint32_t monster) {
     // (between the skill's own casting windows) stay recovery-scaled.
     if(sequenceScope||UsingSkill()) {
         ++(sequenceScope?sequenceWhole:skillWhole);
+        if(sequenceScope)out.power=localCombat.castPower;   // swing_power.h: a weak swing's Zeal stays weak to its last hit
         ZealButtonHit(monster);
         localCombat.triggerLanded={session,now};localCombat.triggerFull={session,now};++buttonAttacks;   // a skill hit is a full attack
         if(trace.load()&&!sequenceScope) {
@@ -2272,6 +2290,7 @@ void Submit(const Sample& sample) {
         Sweep sweep;
         if(!session||!ready.load()||!sample.active){current[Lane(sample)].active=false;engine.Reset();return;}
         if(engine.Step(sample,sweep)) {
+            if(sample.swingPower)sweep.power=framevr::swingpower::Factor(sweep.handSpeed,sweep.thrust,powerCurve);
             if(count==requests.size()){count=0;engine.Reset();return;} // never replay a backlog
             if(clientcombat::NativeOnly(session)) {
                 uint32_t hero=0;static uint64_t sequence=0;

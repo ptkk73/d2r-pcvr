@@ -1,5 +1,6 @@
 #pragma once
 #include "../steamvr/melee_contact.h"
+#include "../steamvr/swing_power.h"
 #include "target_lock.h"
 namespace D2RL {struct PluginContext;}
 namespace melee {
@@ -47,6 +48,9 @@ void ConfigureZealLight(bool on,float frames,float pool,float exit,float exitMs,
 // curve: the factor's power (swing_recovery_curve); grace: the share of the
 // cycle after which a stroke is fully recovered (swing_recovery_grace, 1 = none).
 void ConfigureSwingRecovery(bool on,float curve,float grace);
+// Swing power (steamvr/swing_power.h, experimental): the hand speeds and the damage at each. The switch itself
+// rides each swing (Sample::swingPower); while it is off this changes nothing.
+void ConfigureSwingPower(framevr::swingpower::Curve curve);
 // Unleashed cleave falloff: each further creature one stroke lands on deals
 // `step` less (0..1, 0 = off), never below `floor`. [gameplay] cleave_falloff, cleave_min
 void ConfigureCleave(float step,float floor);
@@ -56,7 +60,8 @@ void ConfigureCleave(float step,float floor);
 // and the on-hit cycle gate), it becomes the latest trigger hit every later swing is
 // also measured from. smite: inside the native Smite (it always hits natively). Off the
 // owning game thread the clocks are neither read nor stamped: full recovery, effects on.
-struct ButtonStroke {float recovery=1;bool onHit=true,smite=false;};
+// power: a Fury or Zeal cast's later hit carries the swing power of the stroke that cast it (swing_power.h).
+struct ButtonStroke {float recovery=1;bool onHit=true,smite=false;float power=1;};
 ButtonStroke ButtonHit(uint32_t monster);
 // Owning game thread only; shared with physical arrows. Re-resolves the unit
 // from its session/id rather than passing a native pointer across threads.

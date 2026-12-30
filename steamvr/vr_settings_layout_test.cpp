@@ -100,6 +100,7 @@ static const GoldenRow Golden[]={
     {"haptics.spells",View::Vibration,0,content::RowKind::Slider,"Spell casts",0,1},
     {"haptics.interactions",View::Vibration,0,content::RowKind::Slider,"Loot, potions and menus",0,1},
     {"haptics.alerts",View::Vibration,0,content::RowKind::Slider,"Low life and mana alerts",0,1},
+    {"gameplay.swing_power",View::Experimental,0,content::RowKind::Toggle,"Swing power",0,0},   // swing_power.h, 2026-12-30
     {"interactions.vitals_location",View::Wrist,0,content::RowKind::Choice,"Life and mana",4,0},
     {"interactions.vitals_tilt",View::Wrist,0,content::RowKind::Slider,"Life and mana tilt",0,0},
     {"interactions.skill_cooldowns",View::Wrist,0,content::RowKind::Toggle,"Skill cooldowns",0,0},   // wrist skill cooldowns (2026-11-09)
@@ -321,14 +322,14 @@ int main(int argc,char** argv){
     }
     // ---- the map: no row lost, none left to More, the names and the owner's pairs ----
     {
-        Check(tables.rowCount==183,"existing settings, expanded loot beam controls, the three Diagnostics switches, the hit direction glow, the death cam, weapon stains, the effects quality, the game message panel and its three kinds of lines, the kill effects, the proximity optimization, the corpse beam, lens culling and its optimization");
+        Check(tables.rowCount==184,"existing settings, expanded loot beam controls, the three Diagnostics switches, the hit direction glow, the death cam, weapon stains, the effects quality, the game message panel and its three kinds of lines, the kill effects, the proximity optimization, the corpse beam, lens culling and its optimization, swing power");
         for(size_t i=0;i<tables.rowCount;++i)Check(!tables.rows[i].fallback&&tables.rows[i].page!=View::More,std::string("every setting has its page: ")+tables.rows[i].label);
         Check(content::Menu().report.empty(),"the tidy report is empty");
         struct Want {content::Group group;const char* name;std::vector<const char*> pages;};
         const std::vector<Want> rail={
             {content::Group::Gameplay,"Gameplay",{"Combat","Targeting","Shield","Monsters","Physics","Voice"}},
             {content::Group::Comfort,"Comfort",{"Moving","Body"}},
-            {content::Group::Controls,"Controls",{"Hands","Vibration"}},
+            {content::Group::Controls,"Controls",{"Hands","Vibration","Experimental"}},
             {content::Group::Interface,"Interface",{"Wrist","Menus","Labels","Beams","Outlines","Warnings"}},
             {content::Group::Graphics,"Graphics",{"Performance","Frames","Optimization","Environment","Effects","Diagnostics"}}};
         Check(std::size(content::GroupTable)==rail.size(),"five groups");

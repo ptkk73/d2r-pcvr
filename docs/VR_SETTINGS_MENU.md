@@ -123,7 +123,7 @@ another in `View` order.
 - **Fit:** Presets, the group rows and the largest group's pages fit 12 rows
   (78 px apart). A compile-time check in `vr_settings_content.h` stops the
   build when a page would not fit. A group has at most 6 pages, and every settings
-  page but More holds at least 3 settings. `--fit-check` measures the names: a group
+  page but More and Experimental holds at least 3 settings. `--fit-check` measures the names: a group
   in its row's 162 px at 28 px, a page in its 172 px at 32 px.
 
 To add a page: a `View`, its `PageTable` line with its group, its

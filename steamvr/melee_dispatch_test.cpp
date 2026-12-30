@@ -23,8 +23,8 @@ Result __cdecl SC(const PluginContext*,ChannelHandle,PeerHandle peer,uint16_t id
 Result __cdecl Peer(const PluginContext*,ChannelHandle,PeerHandle,PlayerHandle* h)noexcept{assert(onGame);*h=peerValid?999:0;return Result::Success;}
 Threads::Result __cdecl Game(const PluginContext*,Threads::Callback cb,void* d)noexcept{jobs.push_back({cb,d,true});return Threads::Result::Success;}
 Threads::Result __cdecl Ui(const PluginContext*,Threads::Callback cb,void* d)noexcept{jobs.push_back({cb,d,false});return Threads::Result::Success;}
-bool reportContact=false;
-bool Apply(uint64_t peer,const framevr::melee::dispatch::Contact& c){assert(onGame&&peer==9&&c.hero==100);++applied;if(reportContact)meleedispatch::NotifyContact(c,42);return true;}
+bool reportContact=false;float lastPower=0,lastHandSpeed=0;bool lastPowered=false;
+bool Apply(uint64_t peer,const framevr::melee::dispatch::Contact& c){assert(onGame&&peer==9&&c.hero==100);++applied;lastPower=c.sweep.power;lastHandSpeed=c.sweep.handSpeed;lastPowered=c.sample.swingPower;if(reportContact)meleedispatch::NotifyContact(c,42);return true;}
 void Run(){assert(!jobs.empty());auto j=jobs.front();jobs.erase(jobs.begin());onGame=j.game;onUi=!j.game;j.cb(&ctx,j.data);onGame=onUi=false;}
 void Drain(){unsigned n=0;while(!jobs.empty()){assert(++n<200);Run();}}
 void Host(const Packet& p){reg.hostMessage(&ctx,55,9,p.id,p.b.data(),uint32_t(p.b.size()),nullptr);}
@@ -41,6 +41,17 @@ int main(){
  framevr::melee::dispatch::Contact c;c.hero=100;c.session=7;c.sequence=1;c.sweep.stroke=1;c.sample.active=true;
  assert(meleedispatch::Send(c));assert(applied==0);Drain();auto packet=sent.back();Host(packet);assert(applied==0);Drain();assert(applied==1);
  assert(reply.size()==1); // Merely accepting an attack packet does not claim a contact.
+ // Swing power: off, the swing travels alone and lands whole; on, its message comes just before it.
+ assert(lastPower==1&&!lastPowered);
+ {auto swing=c;swing.sequence=2;swing.sweep.stroke=2;swing.sample.swingPower=true;swing.sweep.power=.5f;swing.sweep.handSpeed=1.5f;
+  const auto before=sent.size();assert(meleedispatch::Send(swing));Drain();
+  assert(sent.size()==before+2&&sent[before].id==5&&sent[before+1].id==packet.id&&sent[before+1].b.size()==packet.b.size());
+  Host(sent[before]);Drain();assert(applied==1);Host(sent[before+1]);Drain();
+  assert(applied==2&&lastPower==.5f&&lastHandSpeed==1.5f&&lastPowered);
+  // It belongs to that swing alone: the next one, its message lost, is whole; an absurd one is held to the range.
+  swing.sequence=3;swing.sweep.stroke=3;assert(meleedispatch::Send(swing));Drain();Host(sent.back());Drain();assert(applied==3&&lastPower==1&&!lastPowered);
+  swing.sequence=4;swing.sweep.stroke=4;swing.sweep.power=90;assert(meleedispatch::Send(swing));Drain();
+  Host(sent[sent.size()-2]);Host(sent.back());Drain();assert(applied==4&&lastPower==1.5f);applied=1;}
  // A host-validated contact must deliver feedback even without local target snapshots.
  reportContact=true;c.sequence=10;c.sweep.stroke=10;c.sample.epoch=123;c.sample.equipment=77;
  assert(meleedispatch::Send(c));Drain();Host(sent.back());Drain();

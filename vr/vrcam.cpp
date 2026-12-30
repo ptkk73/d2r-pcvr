@@ -1344,6 +1344,14 @@ void LoadSettings() {
     melee::ConfigureSwingRecovery(!classicMelee&&IniB(L"gameplay",L"swing_recovery_damage",true),
                                   std::clamp(IniF(L"gameplay",L"swing_recovery_curve",2),1.f,4.f),
                                   std::clamp(IniF(L"gameplay",L"swing_recovery_grace",100),10.f,100.f)/100.f);
+    // Swing power (swing_power.h, experimental; the switch is VR Settings > Controls > Experimental, swing_power): the
+    // hand speeds in m/s and the damage in % at the slow and the hard end; 100% at swing_power_full.
+    {
+        const framevr::swingpower::Curve d;
+        melee::ConfigureSwingPower({IniF(L"gameplay",L"swing_power_slow",d.slow),IniF(L"gameplay",L"swing_power_full",d.full),
+            IniF(L"gameplay",L"swing_power_hard",d.hard),IniF(L"gameplay",L"swing_power_weak_pct",d.weak*100)/100.f,
+            IniF(L"gameplay",L"swing_power_strong_pct",d.strong*100)/100.f});
+    }
     // [gameplay] cleave_falloff (25): % less damage for each further creature one
     // stroke lands on, never below cleave_min (25) %. 0 = off. Unleashed only.
     melee::ConfigureCleave(classicMelee?0.f:std::clamp(IniF(L"gameplay",L"cleave_falloff",25),0.f,100.f)/100.f,

@@ -142,6 +142,7 @@ HitChanceFn originalHitChance=nullptr;bool hitChanceIn=false;
 std::atomic<bool> arDamage{false};std::atomic<float> arFloor{0};
 thread_local int swingChance=-1;     // this swing's native to-hit %, -1 = not seen
 thread_local float swingRecovery=1;  // this stroke's recovery factor (melee.cpp)
+thread_local float swingPower=1;     // the swing power in it, which steal follows too (melee.cpp, swing_power.h)
 thread_local bool swingFirst=true;   // this contact is its stroke's first creature (melee.cpp)
 // Hit reactions (hit_reactions.h): what this swing asks of its monster, what its record took, and that
 // record's result flags as the game set them (-1 = no record seen).
@@ -216,7 +217,7 @@ bool triggerIn=false,curseIn=false,critGate=false,leechGate=false,defenseGate=fa
 std::atomic<unsigned> gatedMeleeDamage{0},gatedMeleeAttack{0},gatedLeech{0},gatedCrits{0},gatedHeal{0},gatedDefense{0};
 // Life Tap: the player's struck events running on this thread (Trigger), and whether
 // that stroke is gated. Heals inside them are counted (passed) or refused (gated).
-struct TapScope {uintptr_t striker=0,struck=0;bool gated=false;};
+struct TapScope {uintptr_t striker=0,struck=0;bool gated=false,melee=false;};
 thread_local TapScope tapScope;
 std::atomic<unsigned> gatedTap{0},passedTap{0};
 // Leech diagnostics (combat_rules.h LeechOutcome; Report: "Frame leech:", every build).
@@ -294,7 +295,7 @@ struct ButtonHit {uintptr_t attacker=0,defender=0;int chance=-1;float recovery=1
 thread_local ButtonHit buttonHit;
 // That trigger hit's recovery, kept past its life write for what follows it in the same
 // native attack (thorns, Iron Maiden, weapon wear): StrokeShare. Never consumed.
-struct ButtonShare {uintptr_t attacker=0,defender=0;float recovery=1;uint64_t at=0;};
+struct ButtonShare {uintptr_t attacker=0,defender=0;float recovery=1;uint64_t at=0;float power=1;};   // power: swing_power.h, in recovery already
 thread_local ButtonShare buttonShare;
 // A trigger hit inside a swing's cycle: its on-hit effects are off, for its own call chain
 // on this thread (the same window as the would-hit gate's), like a gated swing's.
@@ -357,7 +358,7 @@ uint32_t Trigger(uintptr_t game,int event,uintptr_t unit,uintptr_t source,uintpt
     if((event==DamagedInMelee||event==DamagedByMissile)&&setStatIn&&unit&&source&&
        framevr::ReadMemory(&type,reinterpret_cast<const void*>(source),sizeof type)&&type==0) {
         const TapScope outer=tapScope;
-        tapScope={source,unit,event==DamagedInMelee&&OnHitOff(source,unit)};   // the on-hit gate is melee's
+        tapScope={source,unit,event==DamagedInMelee&&OnHitOff(source,unit),event==DamagedInMelee};   // the on-hit gate is melee's
         const uint32_t result=TriggerEvents(game,event,unit,source,damage);
         tapScope=outer;
         return result;
@@ -567,6 +568,18 @@ double StrokeShare(uintptr_t attacker,uintptr_t defender,bool wear) {
         return std::clamp(double(buttonShare.recovery),0.,1.);
     return 1;
 }
+// Swing power (steamvr/swing_power.h) of the local player's melee contact on this monster: a swing's, or that of the
+// swing that cast a Fury's or Zeal's later hit. The game works steal out from the whole hit, before the life write is
+// scaled, so a weak swing would steal like a hard one. 1 for a riposte and everything else, and while the setting is off.
+double PowerShare(uintptr_t attacker,uintptr_t defender) {
+    const bool swinging=swingTarget!=NoSwing&&swingPower!=1,casting=buttonShare.power!=1;
+    if(!swinging&&!casting)return 1;
+    uint32_t a=~0u,d[3]{};
+    if(!Read(attacker,a)||a!=0||!Read(defender,d)||d[0]!=1)return 1;
+    if(swingTarget!=NoSwing&&d[2]==swingTarget)return swingClean||RiposteDue(swingTarget)?1.:double(swingPower);
+    if(casting&&buttonShare.attacker==attacker&&buttonShare.defender==defender&&GetTickCount64()-buttonShare.at<=IncomingWindowMs)return buttonShare.power;
+    return 1;
+}
 // 0..1, independent of the game's seeds (so no native roll shifts). Game thread.
 double UnitRoll() {
     static std::atomic<uint32_t> state{0x2545f491u};
@@ -576,8 +589,8 @@ double UnitRoll() {
 // Runs call with the record's physical damage (+0x18) at share of itself, then puts it back.
 template<class Call> uint64_t WithPhysicalShare(uintptr_t record,double share,Call call) {
     int32_t physical=0;
-    if(!record||share>=1||!Read(record+0x18,physical)||physical<=0)return call();
-    const int32_t scaled=int32_t(double(physical)*share+.5);
+    if(!record||share==1||!Read(record+0x18,physical)||physical<=0)return call();
+    const int32_t scaled=int32_t(std::min(double(physical)*share+.5,2147483647.));   // above 1: a hard swing's steal only
     if(!framevr::WriteMemory(reinterpret_cast<void*>(record+0x18),&scaled,sizeof scaled))return call();
     const uint64_t result=call();
     framevr::WriteMemory(reinterpret_cast<void*>(record+0x18),&physical,sizeof physical);
@@ -777,12 +790,15 @@ uint64_t DamageEffects(uintptr_t game,uintptr_t attacker,uintptr_t defender,uint
     }
     // Leech diagnostics: the game's leech runs on the probed record; the hero's mana and
     // life just before and after it say what it actually gave (nothing else runs in between).
-    if(!leechProbe.open||leechProbe.reached)return originalEffects(game,attacker,defender,record);
+    // Swing power: the steal comes from the hit's physical damage (+0x18), given at the swing's power for this call.
+    const double power=damageFlag==0?PowerShare(attacker,defender):1;
+    const auto effects=[&]{return WithPhysicalShare(record,power,[&]{return originalEffects(game,attacker,defender,record);});};
+    if(!leechProbe.open||leechProbe.reached)return effects();
     leechProbe.reached=true;leechProbe.wouldMiss=wouldMiss;
     if(int32_t physical=0;Read(record+0x18,physical))lastStealPhysical=physical;
     const auto stat=GetStatFn(&unitstats::GetStat);
     const int mana=stat(attacker,8,0),life=stat(attacker,6,0);
-    const uint64_t result=originalEffects(game,attacker,defender,record);
+    const uint64_t result=effects();
     leechProbe.mana=StatGain(mana,stat(attacker,8,0));leechProbe.life=StatGain(life,stat(attacker,6,0));
     return result;
 }
@@ -822,7 +838,11 @@ void SetStat(uintptr_t unit,int stat,int value,int layer) {
     if(stat==6&&layer==0&&tapScope.striker&&unit==tapScope.striker) {
         const int before=GetStatFn(&unitstats::GetStat)(unit,6,0);
         if(TapHealBlocked(tapScope.gated,before,value)){++gatedTap;return;}
-        if(value>before)++passedTap;
+        if(value>before) {
+            ++passedTap;
+            if(const double power=tapScope.melee?PowerShare(tapScope.striker,tapScope.struck):1;power!=1)   // steal by another name
+                value=before+int(std::min(double(value-before)*power,double(INT32_MAX-before)));
+        }
     }
     // Unleashed on-hit gate: a gated swing does not lower the target's Defense,
     // nor does a swing that would have missed.
@@ -1192,8 +1212,8 @@ int Hit(uintptr_t attacker,uintptr_t defender,int accuracy,int missile) {
         // An arrow or throw that landed: its attack rating scales it at the life write.
         if(shotGate)shotHit=result?ShotHit{attacker,defender,nativeHitChance,GetTickCount64()}:ShotHit{};
         // A trigger hit that landed: its recovery and attack rating scale it at the life write.
-        if(buttonStroke)buttonHit=result?ButtonHit{attacker,defender,buttonGate?nativeHitChance:-1,button.recovery,buttonGate,GetTickCount64()}:ButtonHit{};
-        if(buttonStroke)buttonShare=result?ButtonShare{attacker,defender,button.recovery,GetTickCount64()}:ButtonShare{};
+        if(buttonStroke)buttonHit=result?ButtonHit{attacker,defender,buttonGate?nativeHitChance:-1,button.recovery*button.power,buttonGate,GetTickCount64()}:ButtonHit{};
+        if(buttonStroke)buttonShare=result?ButtonShare{attacker,defender,button.recovery*button.power,GetTickCount64(),button.power}:ButtonShare{};
         forcedCheck=savedCheck;forcedGate=savedGate;forcedMissile=savedMissile;nativeHitRoll=savedRoll;nativeHitChance=savedChance;
     }
     if(forcedIncoming) {   // landed: its damage is scaled at the life write
@@ -1687,6 +1707,7 @@ uint32_t PhysicalSwing(uint32_t target) {
     return was;
 }
 float SwingRecovery(float factor) {const float was=swingRecovery;swingRecovery=factor;return was;}
+float SwingPower(float power) {const float was=swingPower;swingPower=power;return was;}
 bool SwingFirst(bool first) {const bool was=swingFirst;swingFirst=first;return was;}
 uint8_t SwingReaction(uint8_t reaction) {const auto was=swingReaction;swingReaction=reaction;swingReacted=0;swingFlags=-1;return was;}
 uint8_t SwingReacted(int* flags) {if(flags)*flags=swingFlags;return swingReacted;}
