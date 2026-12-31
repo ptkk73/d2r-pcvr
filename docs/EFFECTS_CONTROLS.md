@@ -119,3 +119,17 @@ keep the Effects page within its eight-row layout; both remain independent.
 Regression checks cover ownership, stale/invalid counts, simultaneous skills,
 state-driven mist, forearm placement/occlusion, INI modes and GPU rendering with
 and without the sprite cache. Headset screenshots should accompany the PR.
+
+## Picture filter
+
+**Vivid picture** (`[render] picture_vivid`) and **Sharpen** (`[render] picture_sharpness`) are
+one filter over the finished picture of each eye, 0 to 100% each, both Off by default. It is the
+same in every area. Both show in the world at once while VR Settings is open; Apply keeps them.
+
+- **Vivid picture:** stronger colors, pale ones most, and more contrast. Black and white stay.
+- **Sharpen:** crisper detail in the middle of the view. It fades out toward the edges, where
+  Lower detail at edges draws in blocks. Virtual Desktop has its own Sharpening, so both high can
+  look harsh.
+
+Flat menus, panels, movies and the character screen keep their own picture. The filter needs one
+extra texture of an eye's size, shared with low life's fading, and nothing at all while Off.

@@ -112,7 +112,7 @@ float4 PlainLayer(Pixel p):SV_Target {return LayerAt(p,false);}
 // What shows round the rim of the view (Tint, visor_tint.h): low mana's blue, the
 // guard strain shadow, low life's blood running down and the hit direction glows,
 // each over the ones before. All computed: no texture. Blended as dest * a + rgb.
-// TintFadePS: the same over the picture it reads, that one's colour faded first.
+// TintFadePS: the same over the picture it reads, that one filtered (sharper, more vivid) and its colour faded first.
 constexpr char TintShader[]=R"(
 cbuffer VisorTint : register(b0) {
     float4 amount;   // x: how much blood, 0..1; y: the blue's opacity; z: 1 with both; w: 1 for a linear target
@@ -122,6 +122,7 @@ cbuffer VisorTint : register(b0) {
     float4 strainColor;   // w: how close to death, 0..1
     float4 hits[2];  // the glows (hit_indicator.h): xy the way to the attacker, up is ahead; z its strength; w of the first the ring's radius,
                      // as a tangent, of the second how much of the picture's colour goes (TintFadePS)
+    float4 filter;   // the picture filter (TintFadePS): x how vivid, y how sharp, 0..1
 };
 Texture2D<float4> picture : register(t0);   // TintFadePS's alone
 struct Pixel {float4 position:SV_Position;float2 uv:TEXCOORD0;};
@@ -211,12 +212,40 @@ float4 Tint(float2 uv) {
 float4 TintPS(Pixel p):SV_Target {return Tint(p.uv);}
 float3 Shown(float3 c){c=max(c,0);return amount.w>0?lerp(c*12.92,1.055*pow(c,1/2.4)-.055,step(.0031308,c)):c;}   // sRGB, exact in the dark too
 float3 Stored(float3 c){return amount.w>0?lerp(c/12.92,pow((c+.055)/1.055,2.4),step(.04045,c)):c;}
+static const float3 weights=float3(.299,.587,.114);
+// The picture filter, one look for the whole game. Sharper: a pixel is pushed away from the four beside it, by less
+// where they already differ a lot, so an edge gets no bright rim (the idea of AMD's Contrast Adaptive Sharpening). Read
+// outside the picture is black, which leaves the outermost pixels as they are. None toward the edges of the view, where
+// Lower detail at edges draws in blocks: they would stand out.
+float3 Sharper(float3 c,int2 at,float2 uv) {
+    const float2 way=float2(lerp(span.x,span.y,uv.x),lerp(span.z,span.w,uv.y));
+    const float much=filter.y*(1-smoothstep(.55,1,length(way)));
+    [branch] if(much>0) {
+        const float3 u=Shown(picture.Load(int3(at+int2(0,-1),0)).rgb),d=Shown(picture.Load(int3(at+int2(0,1),0)).rgb);
+        const float3 l=Shown(picture.Load(int3(at+int2(-1,0),0)).rgb),r=Shown(picture.Load(int3(at+int2(1,0),0)).rgb);
+        const float yc=dot(c,weights),yu=dot(u,weights),yd=dot(d,weights),yl=dot(l,weights),yr=dot(r,weights);
+        const float low=min(yc,min(min(yu,yd),min(yl,yr))),high=max(yc,max(max(yu,yd),max(yl,yr)));
+        const float w=-.2*much*sqrt(saturate(min(low,1-high)/max(high,1e-4)));   // 0 .. -1/5: what is left of the pixel stays over 0
+        c=max((c+(u+d+l+r)*w)/(1+4*w),0);
+    }
+    return c;
+}
+// More vivid: pale colours gain more than strong ones, and light parts lift while dark ones deepen a little; black and
+// white stay where they are.
+float3 Vivid(float3 c) {
+    const float strong=saturate(max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b)));
+    c=max(lerp(dot(c,weights).xxx,c,1+.6*filter.x*(1-strong)),0);
+    const float y=saturate(dot(c,weights)),top=max(c.r,max(c.g,c.b));
+    return c*min(1+filter.x*(1-y)*(y-.25),max(1,1/max(top,1e-4)));   // no channel is pushed past white: that would turn its hue
+}
 // Every pixel of the finished picture alike: things, flames, spells, sky. Its saturation goes by the same share whatever
 // the color, its brightness stays. Mixed with its gray instead, a pure blue or orange flame kept far more of its color
 // than the ground: that gray is dark beside it.
 float4 TintFadePS(Pixel p):SV_Target {
     const float4 seen=picture.Load(int3(p.position.xy,0));
-    const float3 c=Shown(seen.rgb),weights=float3(.299,.587,.114);
+    float3 c=Shown(seen.rgb);
+    [branch] if(filter.y>0)c=Sharper(c,int2(p.position.xy),p.uv);
+    [branch] if(filter.x>0)c=Vivid(c);
     float3 faded=lerp(c,max(c.r,max(c.g,c.b)).xxx,hits[1].w);
     faded*=dot(c,weights)/max(dot(faded,weights),1e-5);
     const float4 over=Tint(p.uv);
@@ -317,6 +346,7 @@ float4 Blood(Painted input):SV_Target {
 }
 )";
 constexpr UINT TurnConstants=std::tuple_size<decltype(weaponblood::Draw::constants)>::value;
+constexpr UINT RootConstants=std::max(TurnConstants,UINT(visortint::ConstantCount));   // what the shared root signature holds: the most any of its passes sets
 // The grid with the scene's depth (TurnDepth).
 constexpr char DepthShader[]=R"(
 Texture2D<float4> drawn : register(t0);
@@ -800,7 +830,7 @@ bool TurnWarp::Initialize(ID3D12Device* device,DXGI_FORMAT targetFormat,void (*l
     parameters[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[0].DescriptorTable={1,&range};parameters[0].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
     parameters[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[1].Constants={0,0,TurnConstants};parameters[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+    parameters[1].Constants={0,0,RootConstants};parameters[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
     D3D12_ROOT_SIGNATURE_DESC desc{};desc.NumParameters=2;desc.pParameters=parameters;
     desc.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     D3D12_STATIC_SAMPLER_DESC sampler{};sampler.Filter=D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -1505,7 +1535,7 @@ bool TurnWarp::Shock(ID3D12Device* device,ID3D12GraphicsCommandList* list,ID3D12
 // eye may still be in flight, so each eye owns its own immutable uploads.
 bool TurnWarp::Tint(ID3D12Device* device,ID3D12GraphicsCommandList* list,ID3D12Resource* target,const visortint::Constants& tint,
                     ID3D12Resource* picture,int at) {
-    static_assert(visortint::ConstantCount<=TurnConstants);
+    static_assert(visortint::ConstantCount<=RootConstants);
     if(!tintPipeline||!target||(picture&&(!fadePipeline||at<0||at>3)))return false;
     const auto t=target->GetDesc();
     if(!RenderTargetCompatible(t.Format,format)||t.SampleDesc.Count!=1)return false;
