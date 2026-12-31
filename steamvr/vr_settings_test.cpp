@@ -1028,16 +1028,14 @@ int main(int argc,char** argv){
             Model o;o.Open(ready);layout::Press(o,{Kind::Set,SkyMemory,0,1},0);
             Check(o.Get()[SkyMemory]==1&&o.Click({Kind::Apply}).changed==(ChangeMask{1}<<SkyMemory),"and saved alone");
         }
-        {   // The picture filter: two strengths in one row on Graphics > Effects, Off by default, each saved alone.
-            const auto* vivid=content::RowOf(PictureVivid);const auto* sharp=content::RowOf(PictureSharpness);
-            Check(vivid&&sharp&&vivid->page==View::Effects&&sharp->page==View::Effects&&!vivid->beside&&sharp->beside,"the picture filter: one row on Graphics > Effects");
-            Check(std::wstring(Definitions[PictureVivid].key)==L"picture_vivid"&&std::wstring(Definitions[PictureSharpness].key)==L"picture_sharpness","its ini keys");
-            for(const Key k:{PictureVivid,PictureSharpness}) {
-                Check(Defaults()[k]==0&&std::wstring(Definitions[k].section)==L"render"&&HelpText(k)[0]!=0&&content::ValueText(*content::RowOf(k),0)=="Off"&&
-                      Normalize(k,NAN)==0&&Normalize(k,-5)==0&&Normalize(k,400)==100,"[render], Off by default, explained, 0 - 100");
-                Model o;o.Open(ready);layout::Press(o,{Kind::Set,k,0,40},0);
-                Check(o.Get()[k]==40&&o.Click({Kind::Apply}).changed==(ChangeMask{1}<<k),"each strength is saved alone");
-            }
+        {   // The picture filter: one strength on Graphics > Effects, Off by default, saved alone.
+            const auto* vivid=content::RowOf(PictureVivid);
+            Check(vivid&&vivid->page==View::Effects&&!vivid->beside&&std::wstring(Definitions[PictureVivid].section)==L"render"&&
+                  std::wstring(Definitions[PictureVivid].key)==L"picture_vivid"&&Defaults()[PictureVivid]==0&&HelpText(PictureVivid)[0]!=0&&
+                  content::ValueText(*vivid,0)=="Off"&&Normalize(PictureVivid,NAN)==0&&Normalize(PictureVivid,-5)==0&&Normalize(PictureVivid,400)==100,
+                  "Vivid picture: [render] picture_vivid, 0 - 100, Off by default, explained, a row on Graphics > Effects");
+            Model o;o.Open(ready);layout::Press(o,{Kind::Set,PictureVivid,0,40},0);
+            Check(o.Get()[PictureVivid]==40&&o.Click({Kind::Apply}).changed==(ChangeMask{1}<<PictureVivid),"and saved alone");
         }
         // The keys of switches taken out: a file still has them, saved Off, so no setting may read them again.
         for(const auto& d:Definitions)for(const wchar_t* old:{L"fog_passes",L"turn_passes",L"culling_checks",L"small_objects"})
@@ -1319,7 +1317,7 @@ int main(int argc,char** argv){
             Check(RowEnabled(defaults,key)&&Normalize(key,0)==0&&defaults[key]==1,"aura controls default visible and allow explicit Off");
         }
         int rows=0;for(const auto& row:content::Menu().rows)if(row.page==View::Effects)++rows;
-        Check(rows==11,"Effects contains four protection, charges, two aura and two shout controls, and the picture filter's two");
+        Check(rows==10,"Effects contains four protection, charges, two aura and two shout controls, and the picture filter");
     }
     {
         const int index=content::KeyOfId("interactions.controller_menu_size");
