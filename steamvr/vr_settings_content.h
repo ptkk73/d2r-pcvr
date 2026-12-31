@@ -317,7 +317,7 @@ inline constexpr ContentSection SectionTable[]={
     {View::Frames,"Frame generation"},
     {View::Optimization,"Effects"},{View::Optimization,"Culling"},
     {View::Environment,"Sky and dungeons"},{View::Environment,"Glow and equipment"},
-    {View::Effects,"Armor"},{View::Effects,"Auras and shouts"},
+    {View::Effects,"Armor"},{View::Effects,"Auras and shouts"},{View::Effects,"Picture filter"},
     {View::Diagnostics,"Graphics card"},
 };
 
@@ -1042,6 +1042,13 @@ inline constexpr Override Overrides[]={
     {.id="render.summon_aura_visual",.page=View::Effects,.section="Auras and shouts",.kind=RowKind::Toggle,.label="Friendly auras",.help="Aura visuals on your summons and mercenary. Enemy and unknown recipients remain visible; gameplay is unchanged.",.beside=true,.besideLabel="Friendly"},
     {.id="render.player_shout_visual",.page=View::Effects,.section="Auras and shouts",.kind=RowKind::Choice,.label="Your shout buffs",.help="Shout, Battle Orders and Battle Command visuals on you. Independent of auras. Bonuses stay active; enemy and unknown effects stay visible.",FRAMEVR_OPTIONS(ShoutVisualOptions)},
     {.id="render.summon_shout_visual",.page=View::Effects,.section="Auras and shouts",.kind=RowKind::Toggle,.label="Friendly shout buffs",.help="Shout, Battle Orders and Battle Command visuals on your summons and mercenary. Independent of auras; bonuses stay active.",.beside=true,.besideLabel="Friendly"},
+    // The picture filter: one row, two strengths, shown in the world at once while the menu is open (LatchPictureFilter).
+    {.id="render.picture_vivid",.page=View::Effects,.section="Picture filter",.kind=RowKind::Slider,.label="Vivid picture",
+     .help="Stronger colors and contrast in the whole game world. You see it at once behind this menu. Costs a little graphics card time.",
+     .format={.unit="%"},FRAMEVR_NAMES(OffAtZero)},
+    {.id="render.picture_sharpness",.page=View::Effects,.section="Picture filter",.kind=RowKind::Slider,.label="Picture sharpness",
+     .help="Crisper detail toward the middle of your view. Virtual Desktop has its own Sharpening: with both high the picture can look harsh.",
+     .format={.unit="%"},FRAMEVR_NAMES(OffAtZero),.beside=true,.besideLabel="Sharpen"},
     // Graphics > Diagnostics: three switches, each off by default (owner, 2026-12-11: diagnostics on a page of their own).
     {.id="debug.gpu_crash_report",.page=View::Diagnostics,.section="Graphics card",.kind=RowKind::Toggle,.label="GPU crash report",
      .help="For crashes after a short freeze: logs what the graphics card was drawing to d2r-gpu-crash.log. Costs a few % of GPU. Takes effect after a restart.",

@@ -270,7 +270,7 @@ public:
     // Low life's blood, low mana, guard strain and hits round the view (visor_tint.h), blended
     // over target (RENDER_TARGET; the eye format, or typeless). Reads nothing. With picture
     // (PIXEL_SHADER_RESOURCE, the target's size, the eye format or typeless) that is drawn into
-    // target, its colour faded first (visortint::Rim::fade), then the same over it; at 0-3: its
+    // target, filtered and its colour faded first (visortint::Rim::vivid, sharp, fade), then the same over it; at 0-3: its
     // own descriptor, two an eye, shared with Look.
     bool TintReady() const {return tintPipeline!=nullptr;}
     bool FadeReady() const {return fadePipeline!=nullptr;}
