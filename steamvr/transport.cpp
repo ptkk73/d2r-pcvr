@@ -9703,21 +9703,20 @@ bool LayDeathLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye
 bool VisorShown() {return !panelMode&&!deathMenuMode&&inWorld&&inWorld()&&gamestate::LocalPlayer()&&!campfirePointer.load();}
 // How much of the world's colour low life takes, 0..blood::FadeMost: none from blood::FadeFrom life up.
 float LifeFade() {return blood::Fade(dangerTint.value);}
-// The picture filter ([render] picture_vivid, picture_sharpness), 0..1 each, as this frame's eyes take it
-// (LatchPictureFilter): the same for the drawn eye and the turned one.
-struct PictureFilter {float vivid=0,sharp=0;bool On()const{return vivid>.004f||sharp>.004f;}} pictureFilter;
+// The picture filter ([render] picture_vivid), 0..1, as this frame's eyes take it (LatchPictureFilter): the same for
+// the drawn eye and the turned one.
+float pictureVivid=0;
 // world: the game's world fills the eyes. A flat menu, a movie and the loading screens keep their own picture.
 void LatchPictureFilter(bool world) {
     // While VR Settings is open its row shows at once in the world behind it, before Apply (as Lens culling's).
     auto values=vrsettings::Read().values;
     if(settingsModel.open&&settingsModel.ready)values=settingsModel.Get();
-    const PictureFilter chosen{values[settings::PictureVivid]/100,values[settings::PictureSharpness]/100};
-    pictureFilter=world?chosen:PictureFilter{};
-    static int toldVivid=0,toldSharp=0;
-    const int vivid=int(std::lround(chosen.vivid*100)),sharp=int(std::lround(chosen.sharp*100));
-    if(vivid!=toldVivid||sharp!=toldSharp) {
-        toldVivid=vivid;toldSharp=sharp;
-        char line[96];std::snprintf(line,sizeof line,"Frame picture filter: vivid %d%%, sharpen %d%%",vivid,sharp);Say(line);
+    const float chosen=values[settings::PictureVivid];
+    pictureVivid=world?chosen/100:0.f;
+    static int told=0;
+    if(const int vivid=int(std::lround(chosen));vivid!=told) {
+        told=vivid;
+        char line[64];std::snprintf(line,sizeof line,"Frame picture filter: vivid %d%%",vivid);Say(line);
     }
 }
 // While either wants the finished picture, an eye is put together here in place of its swapchain image, everything in
@@ -9726,7 +9725,7 @@ void LatchPictureFilter(bool world) {
 // Null: nothing to filter or fade (the eye goes straight into its image).
 ComPtr<ID3D12Resource> fadeCanvas;bool fadeCanvasFailed=false;
 ID3D12Resource* FadeCanvas(ID3D12Resource* image) {
-    if(fadeCanvasFailed||!(pictureFilter.On()||(LifeFade()>.004f&&VisorShown())))return nullptr;
+    if(fadeCanvasFailed||!(pictureVivid>.004f||(LifeFade()>.004f&&VisorShown())))return nullptr;
     if(!turnWarpTried){turnWarpTried=true;turnWarp.Initialize(device.Get(),turnFormat,&Say);}
     const auto d=image->GetDesc();
     if(!fadeCanvas&&turnWarp.FadeReady()) {
@@ -9772,7 +9771,7 @@ bool LayRim(ID3D12GraphicsCommandList* list,ID3D12Resource* image,int eye,ID3D12
     const auto fov=[](const XrView& v){return math::Fov{v.fov.angleLeft,v.fov.angleRight,v.fov.angleDown,v.fov.angleUp};};
     visortint::Constants tint{};
     rim.fade=canvas&&shown?LifeFade():0.f;
-    if(canvas){rim.vivid=pictureFilter.vivid;rim.sharp=pictureFilter.sharp;}
+    rim.vivid=canvas?pictureVivid:0.f;
     if(!visortint::Make(rim,fov(views[eye&1]),fov(views[0]),fov(views[1]),tint))return false;
     if(!turnWarpTried){turnWarpTried=true;turnWarp.Initialize(device.Get(),turnFormat,&Say);}
     const bool laid=turnWarp.Tint(device.Get(),list,image,tint,canvas,(eye&1)*2+int(frameSerial&1));

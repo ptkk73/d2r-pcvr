@@ -66,10 +66,11 @@ twice for it; the pass then covers every pixel and reads one texel. Above 15% th
 straight into its image as before. The texture, one eye's size and shared by both eyes, is
 made the first time it is needed.
 
-The picture filter (`[render] picture_vivid`, `picture_sharpness`, both 0 = Off; VR Settings >
-Graphics > Effects) uses the same texture and pass, at any life, for both eyes: by turns after the
-turn, so the eye not drawn gets it once too. More vivid reads one texel a pixel, sharper five,
-and only out to about 45 degrees from straight ahead. Its cost is not measured yet.
+The picture filter (`[render] picture_vivid`, 0 = Off; VR Settings > Graphics > Effects) uses the
+same texture and pass, at any life, for both eyes: by turns after the turn, so the eye not drawn
+gets it once too. It reads one texel a pixel. The picture is read and written through UNORM views,
+so no color is converted, unless the headset's image has no such view or something shows round the
+rim (blended in linear light). Its cost is not measured yet.
 
 Log: `see-through at the edge rate N` at the end of the `Frame foveation
 coverage` line, and `blended` in the same line falling by as much. To look for

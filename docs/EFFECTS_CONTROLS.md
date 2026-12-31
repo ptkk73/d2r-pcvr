@@ -122,14 +122,10 @@ and without the sprite cache. Headset screenshots should accompany the PR.
 
 ## Picture filter
 
-**Vivid picture** (`[render] picture_vivid`) and **Sharpen** (`[render] picture_sharpness`) are
-one filter over the finished picture of each eye, 0 to 100% each, both Off by default. It is the
-same in every area. Both show in the world at once while VR Settings is open; Apply keeps them.
-
-- **Vivid picture:** stronger colors, pale ones most, and more contrast. Black and white stay.
-- **Sharpen:** crisper detail in the middle of the view. It fades out toward the edges, where
-  Lower detail at edges draws in blocks. Virtual Desktop has its own Sharpening, so both high can
-  look harsh.
+**Vivid picture** (`[render] picture_vivid`, 0 to 100%, Off by default) makes colors stronger,
+pale ones most, and adds contrast; black and white stay. It is one filter over the finished
+picture of each eye, the same in every area. It shows in the world at once while VR Settings is
+open; Apply keeps it. For sharpness use the game's own Sharpening in its video options.
 
 Flat menus, panels, movies and the character screen keep their own picture. The filter needs one
 extra texture of an eye's size, shared with low life's fading, and nothing at all while Off.
