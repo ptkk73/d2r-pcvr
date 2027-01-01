@@ -1161,11 +1161,11 @@ int main(int argc,char** argv){
         Model t;Snapshot ready;ready.ready=true;ready.values[Dominant]=0;t.Open(ready);layout::Press(t,{Kind::Set,LeftHanded,0,1},0);
         Check(t.Get()[LeftHanded]==1&&t.Get()[Dominant]==0&&t.Click({Kind::Apply}).changed==(ChangeMask{1}<<LeftHanded),"the switch turns it On, leaves the saved Dominant hand alone, and Apply saves only it");
     }
-    {   // Swing power (swing_power.h, 2026-12-30): Off by default, on the Experimental page, saved alone
+    {   // Swing power (swing_power.h, 2026-12-30): Off by default, on the Experiments page, saved alone
         Check(Defaults()[SwingPower]==0&&std::wstring(Definitions[SwingPower].section)==L"gameplay"&&std::wstring(Definitions[SwingPower].key)==L"swing_power"&&
               Definitions[SwingPower].min==0&&Definitions[SwingPower].max==1&&SwingPower<ChangeMask::Bits,"Swing power: Off by default, [gameplay] swing_power Off / On");
         const auto* row=content::RowOf(SwingPower);
-        Check(row&&!row->beside&&row->page==View::Experimental&&row->kind==content::RowKind::Toggle&&row->classes==content::AllClasses,"a row of its own on Controls > Experimental, every class");
+        Check(row&&!row->beside&&row->page==View::Experimental&&row->kind==content::RowKind::Toggle&&row->classes==content::AllClasses,"a row of its own on Controls > Experiments, every class");
         Check(std::string(HelpText(SwingPower)).find("half the damage")!=std::string::npos&&std::string(row->help).find("half")!=std::string::npos,"both helps say what a slow swing costs");
         Model t;Snapshot ready;ready.ready=true;t.Open(ready);layout::Press(t,{Kind::Set,SwingPower,0,1},0);
         Check(t.Get()[SwingPower]==1&&t.Click({Kind::Apply}).changed==(ChangeMask{1}<<SwingPower),"the switch turns it On, and Apply saves only it");
