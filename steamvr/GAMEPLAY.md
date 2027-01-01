@@ -2391,6 +2391,9 @@ of them. Button, wheel and gesture skills are not counted: they play the game's 
 animation, which already stops the hero. The toggle is the game's own (UI command 0x23),
 kept in line by the same `GaitSync` as Movement speed (`run_speed.h`), so it changes at
 most once a second: a single exchange runs again about a second after the walk began.
+With the stick held up the game can stay on the walk after that, toggle on run or not,
+until the stick is let go: after 0.4 s of it `GaitSync` sends the toggle, and sends it
+back 0.25 s later if no run was seen. With a menu open the toggle waits for it to close.
 It is sent on its own UI-thread slot (`interactionstate::ToggleRunWalk`), never through
 the interaction engine's request slot, which would block motion input while in flight,
 refuse a holster draw, merc toss or quick-use item in that window, and buzz the right

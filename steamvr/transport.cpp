@@ -6787,11 +6787,16 @@ void Input() {
         // never through the interaction engine's request slot, which blocked motion input while in
         // flight, refused a holster draw / merc toss / quick-use item in that window and buzzed the
         // right hand on every toggle - all frequent once the combat walk toggles in every fight.
-        if(gaitSync.Step(interactionInput.session,gait,seenAt,stick,movementWalks,hudSettings.ready,GetTickCount64(),tired)&&
+        // With a menu open the UI thread drops the toggle (ApplyRunWalk), so it waits for the menu to
+        // close: counted as sent, it left the toggle the wrong way round and the hero walking.
+        if(gaitSync.Step(interactionInput.session,gait,seenAt,stick,movementWalks,hudSettings.ready&&!gamestate::MenuOpen(),GetTickCount64(),tired)&&
            interactionstate::ToggleRunWalk(interactionInput.session)) {
             const auto now=GetTickCount64();
+            const bool stuck=gaitSync.stuck,back=gaitSync.probing;
             gaitSync.Sent(movementWalks,now);
-            const char* line=movementWalks?"Frame movement: game toggle on run, walking wanted - run / walk toggled":
+            const char* line=stuck?"Frame movement: still walking with the stick held up - run / walk toggled":
+                             back?"Frame movement: no run from that - run / walk toggled back to run":
+                             movementWalks?"Frame movement: game toggle on run, walking wanted - run / walk toggled":
                                            "Frame movement: game toggle on walk, running wanted - run / walk toggled";
 #ifndef D2RVR_DEVELOPER
             if(now-combatWalkSeenAt>CombatToggleQuietMs)   // release builds: Movement speed's own toggles only, not the combat walk's

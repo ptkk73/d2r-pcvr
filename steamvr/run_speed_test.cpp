@@ -64,11 +64,28 @@ int main() {
         Check(!g.Step(S,G::Run,t+300,1,true,true,t+300)&&g.state==G::Walk,"a run still reported just after the toggle is ignored");
         t+=2000;Check(!g.Step(S,G::Walk,t,1,true,true,t),"walking on WALK: nothing to send");
         Check(g.Step(S,G::Walk,t,1,false,true,t),"slider back to a run: the toggle goes");g.Sent(false,t);
-        // Toggle believed on run but the game walks with the stick fully pushed (e.g. a refused toggle): learnt in 600 ms.
-        t+=2000;uint64_t first=t;bool sent=false;
-        for(int i=0;i<10&&!sent;++i){t+=100;sent=g.Step(S,G::Walk,t,1,false,true,t);}
-        Check(sent&&t-first>=G::FullWalkMs&&g.state==G::Walk,"a full-stick walk for 600 ms shows the toggle is on walk, then it is put back");
-        g.Sent(false,t);
+        // Toggle believed on run but the game walks with the stick held up: one toggle, and a run seen ends it.
+        const auto stuckWalk=[&](float stick) {
+            t+=2000;const uint64_t first=t;bool sent=false;
+            for(int i=0;i<10&&!sent;++i){t+=100;sent=g.Step(S,G::Walk,t,stick,false,true,t);}
+            Check(sent&&g.stuck&&t-first>=G::FullWalkMs,"a walk with the stick held up is stuck: the toggle goes");
+            g.Sent(false,t);
+            Check(g.probing&&!g.Step(S,G::Walk,t+100,stick,false,true,t+100),"then a moment to see whether he runs");
+        };
+        stuckWalk(1);
+        Check(!g.Step(S,G::Run,t+50,1,false,true,t+120)&&!g.probing&&g.state==G::Run,"it was on walk: he runs, no second toggle");
+        // The toggle was on run and the game stuck on its walk (stick at .9, as a held thumb gives): the second toggle puts it back.
+        stuckWalk(.9f);
+        t+=G::ProbeMs;Check(g.Step(S,G::Walk,t,.9f,false,true,t),"still walking: it was on run, the toggle goes back");
+        g.Sent(false,t);Check(!g.probing&&g.state==G::Run,"and is known to be on run again");
+        // Struck during that moment: walking is wanted, so nothing more goes out until the fight ends.
+        stuckWalk(1);
+        Check(!g.Step(S,G::Walk,t+150,1,true,true,t+150)&&!g.probing&&g.state==G::Walk,"struck meanwhile: stays on walk");
+        t+=2000;Check(g.Step(S,G::Walk,t,1,false,true,t)&&!g.stuck,"the fight over: back to run");g.Sent(false,t);
+        {   // A stick below the run's push walks: never stuck.
+            bool any=false;uint64_t u=t+2000;for(int i=0;i<30;++i){u+=100;any|=g.Step(S,G::Walk,u,.7f,false,true,u);}
+            Check(!any,"a walk with the stick partly pushed stays a walk");t=u;g.toggledAt=t;
+        }
         Check(!g.Step(S,G::Walk,t+200,1,false,true,t+200),"one toggle a second at most");
         Check(!g.Step(S+1,G::Run,t+5000,1,true,true,t+5000-1000)&&g.state==G::Unknown,"another character: unknown again");
         {   // Out of stamina the game walks whatever its toggle says: no inference, no toggles.

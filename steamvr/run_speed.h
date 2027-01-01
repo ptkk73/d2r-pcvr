@@ -67,33 +67,51 @@ struct Stamina {
 // run begins that way (Cal's second test, 2026-10-25: rev2 read those starts as
 // "the toggle is on walk", flipped it, and every start walked for a second). So:
 //  - any run seen (mode 3) means the toggle is on run;
-//  - only a walk with the stick pushed fully for FullWalkMs, not tired (Stamina),
-//    means it is on walk (out of stamina the game walks whatever the toggle says:
-//    the FRW test, 2026-10-25, toggled three times in 3 s after a long run);
+//  - a walk with the stick pushed to RunStick or more for FullWalkMs, not tired (Stamina;
+//    out of stamina the game walks whatever the toggle says: the FRW test, 2026-10-25,
+//    toggled three times in 3 s after a long run), is a stuck walk. Either the toggle is
+//    on walk, or it is on run and the game stays on the walk it began until the stick is let
+//    go or the toggle goes to run again (logged 2026-12-11, -14 and 2027-01-02: one toggle
+//    left the hero walking, a second a second later had him running at once). So one toggle
+//    goes out; if no run is seen within ProbeMs it was on run, and a second puts it back;
 //  - each toggle sent flips what we know, and what is seen within SettleMs after
 //    it (the game may still report the old gait) is ignored;
 //  - a new character (session) starts unknown: nothing is sent until one of the
 //    above shows the toggle. Standing still, a known toggle follows the slider at once.
 struct GaitSync {
     enum State {Unknown=0,Walk=1,Run=2};
-    static constexpr float FullStick=.95f;
-    static constexpr uint64_t SeenMs=700,FullWalkMs=600,SettleMs=500,CooldownMs=1000;
+    static constexpr float RunStick=.85f;   // the game runs from about .75; a thumb held up rarely keeps .95
+    static constexpr uint64_t SeenMs=700,FullWalkMs=400,SettleMs=500,CooldownMs=1000,ProbeMs=250;
     State state=Unknown;
+    bool stuck=false;     // this step's toggle is the first one of a stuck walk
+    bool probing=false;   // that one went out (at toggledAt): a run, or the second one, ends it
     uint64_t session=0,toggledAt=0,fullWalkSince=0;
     // gait: the last one seen (Walk/Run, 0 none) at seenAt; stick: its length 0..1; times in ms.
     // True: send the game's toggle now (then call Sent if it went out).
     // tired: the hero's stamina is low, so a walk shows nothing.
     bool Step(uint64_t sessionNow,int gait,uint64_t seenAt,float stick,bool wantWalk,bool shown,uint64_t now,bool tired=false) {
-        if(sessionNow!=session){session=sessionNow;state=Unknown;toggledAt=fullWalkSince=0;}
+        if(sessionNow!=session){session=sessionNow;state=Unknown;toggledAt=fullWalkSince=0;probing=false;}
+        stuck=false;
+        if(probing) {
+            if(wantWalk)probing=false;   // a fight again: the toggle is taken to be on walk; a run seen corrects that
+            else if(gait==Run&&seenAt>toggledAt){probing=false;state=Run;}   // it was on walk: put right
+            else return shown&&now-toggledAt>=ProbeMs;
+        }
         const bool fresh=gait&&seenAt>=toggledAt+SettleMs&&now>=seenAt&&now-seenAt<SeenMs;
         if(fresh&&gait==Run){state=Run;fullWalkSince=0;}
-        else if(fresh&&gait==Walk&&stick>=FullStick&&!tired) {
+        else if(fresh&&gait==Walk&&stick>=RunStick&&!tired) {
             if(!fullWalkSince)fullWalkSince=now;
-            else if(now-fullWalkSince>=FullWalkMs)state=Walk;
+            else if(now-fullWalkSince>=FullWalkMs) {
+                if(wantWalk)state=Walk;
+                else if(state!=Walk)stuck=true;
+            }
         } else fullWalkSince=0;
-        return shown&&sessionNow&&state!=Unknown&&state!=(wantWalk?Walk:Run)&&now-toggledAt>=CooldownMs;
+        return shown&&sessionNow&&now-toggledAt>=CooldownMs&&(stuck||(state!=Unknown&&state!=(wantWalk?Walk:Run)));
     }
-    void Sent(bool wantWalk,uint64_t now){state=wantWalk?Walk:Run;toggledAt=now;fullWalkSince=0;}
+    void Sent(bool wantWalk,uint64_t now) {
+        probing=stuck;state=wantWalk||stuck?Walk:Run;
+        stuck=false;toggledAt=now;fullWalkSince=0;
+    }
 };
 // Right stick up with the Stick toggle on ([gameplay] run_walk_toggle, off by
 // default; owner 2026-10-25: "bring the toggle back and put an option to enable/disable",
