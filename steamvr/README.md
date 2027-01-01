@@ -781,6 +781,7 @@ change at a time to compare results.
 | Lens culling | Leaves the edges your lenses hide undrawn, levels 1 to 8 (`[render] lens_culling`). | Off |
 | Memory saver | Frees about 500 MB of graphics memory while playing, by unloading skies not in use. Works on any card and helps most when its memory is full. It does not raise FPS by itself. Turning it On or Off may freeze the game for a while (`[render] sky_memory`). | Off |
 | Interface optimization | Less graphics card work for labels and text over the picture, in One by turns and Both eyes (`[render] interface_optimization`). | Off |
+| Unload old locations | Experimental, for cards with little memory. After a change of area on a nearly full card, asks the game to free what it kept from places you left. Going back may load slower (`[render] area_unload`). | Off |
 | Culling optimization | One switch for the four savings below (`[render] culling_optimization`). | Off |
 
 Turning on Culling optimization needs a restart of the game for the corner

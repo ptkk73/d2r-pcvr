@@ -389,6 +389,12 @@ int main(){
         saved=vrsettings::Read();
         Check(saved.values[ComfortVignette]==percent&&Int(path,L"gameplay",L"comfort_vignette_pct")==percent,"its strength survives reload");
     }
+    for(int on:{1,0}){
+        model.Open(saved);model.Set(AreaUnload,float(on));request=model.Click({Kind::Apply});
+        Check(vrsettings::Submit(request)&&vrsettings::Poll(name),"save Unload old locations");
+        saved=vrsettings::Read();
+        Check(saved.values[AreaUnload]==on&&Int(path,L"render",L"area_unload")==on&&saved.values[SkyMemory]==0,"it survives reload and leaves Memory saver");
+    }
     for(int level:{8,0}){
         model.Open(saved);model.Set(LensCulling,float(level));request=model.Click({Kind::Apply});
         Check(vrsettings::Submit(request)&&vrsettings::Poll(name),"save lens culling");
