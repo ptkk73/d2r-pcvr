@@ -112,7 +112,7 @@ float4 PlainLayer(Pixel p):SV_Target {return LayerAt(p,false);}
 // What shows round the rim of the view (Tint, visor_tint.h): low mana's blue, the
 // guard strain shadow, low life's blood running down and the hit direction glows,
 // each over the ones before. All computed: no texture. Blended as dest * a + rgb.
-// TintFadePS: the same over the picture it reads, that one's colour faded first.
+// TintFadePS: the same over the picture it reads, that one made more vivid and its colour faded first.
 constexpr char TintShader[]=R"(
 cbuffer VisorTint : register(b0) {
     float4 amount;   // x: how much blood, 0..1; y: the blue's opacity; z: 1 with both; w: 1 for a linear target
@@ -122,6 +122,7 @@ cbuffer VisorTint : register(b0) {
     float4 strainColor;   // w: how close to death, 0..1
     float4 hits[2];  // the glows (hit_indicator.h): xy the way to the attacker, up is ahead; z its strength; w of the first the ring's radius,
                      // as a tangent, of the second how much of the picture's colour goes (TintFadePS)
+    float4 filter;   // TintFadePS: x how vivid, 0..1; y: 1 as the picture is read linear
 };
 Texture2D<float4> picture : register(t0);   // TintFadePS's alone
 struct Pixel {float4 position:SV_Position;float2 uv:TEXCOORD0;};
@@ -209,18 +210,31 @@ float4 Tint(float2 uv) {
     return float4(color,rest);
 }
 float4 TintPS(Pixel p):SV_Target {return Tint(p.uv);}
-float3 Shown(float3 c){c=max(c,0);return amount.w>0?lerp(c*12.92,1.055*pow(c,1/2.4)-.055,step(.0031308,c)):c;}   // sRGB, exact in the dark too
-float3 Stored(float3 c){return amount.w>0?lerp(c/12.92,pow((c+.055)/1.055,2.4),step(.04045,c)):c;}
+float3 Shown(float3 c){return lerp(c*12.92,1.055*pow(c,1/2.4)-.055,step(.0031308,c));}   // sRGB, exact in the dark too
+float3 Stored(float3 c){return lerp(c/12.92,pow((c+.055)/1.055,2.4),step(.04045,c));}
+static const float3 weights=float3(.299,.587,.114);
+// The picture filter, one look for the whole game.
+// More vivid: pale colours gain more than strong ones, and light parts lift while dark ones deepen a little; black and
+// white stay where they are.
+float3 Vivid(float3 c) {
+    const float strong=saturate(max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b)));
+    c=max(lerp(dot(c,weights).xxx,c,1+.6*filter.x*(1-strong)),0);
+    const float y=saturate(dot(c,weights)),top=max(c.r,max(c.g,c.b));
+    return c*min(1+filter.x*(1-y)*(y-.25),max(1,1/max(top,1e-4)));   // no channel is pushed past white: that would turn its hue
+}
 // Every pixel of the finished picture alike: things, flames, spells, sky. Its saturation goes by the same share whatever
 // the color, its brightness stays. Mixed with its gray instead, a pure blue or orange flame kept far more of its color
 // than the ground: that gray is dark beside it.
 float4 TintFadePS(Pixel p):SV_Target {
     const float4 seen=picture.Load(int3(p.position.xy,0));
-    const float3 c=Shown(seen.rgb),weights=float3(.299,.587,.114);
+    float3 c=max(seen.rgb,0);
+    [branch] if(filter.y>0)c=Shown(c);   // neither conversion where the views are UNORM (Tint)
+    [branch] if(filter.x>0)c=Vivid(c);
     float3 faded=lerp(c,max(c.r,max(c.g,c.b)).xxx,hits[1].w);
     faded*=dot(c,weights)/max(dot(faded,weights),1e-5);
     const float4 over=Tint(p.uv);
-    return float4(Stored(faded)*over.a+over.rgb,seen.a);
+    [branch] if(amount.w>0)faded=Stored(faded);
+    return float4(faded*over.a+over.rgb,seen.a);
 }
 )";
 // The comfort vignette (Vignette, comfort_vignette.h): a ring round the middle of the view, from where the darkness
@@ -338,6 +352,7 @@ float4 Blood(Painted input):SV_Target {
 }
 )";
 constexpr UINT TurnConstants=std::tuple_size<decltype(weaponblood::Draw::constants)>::value;
+constexpr UINT RootConstants=std::max(TurnConstants,UINT(visortint::ConstantCount));   // what the shared root signature holds: the most any of its passes sets
 // The grid with the scene's depth (TurnDepth).
 constexpr char DepthShader[]=R"(
 Texture2D<float4> drawn : register(t0);
@@ -841,7 +856,7 @@ bool TurnWarp::Initialize(ID3D12Device* device,DXGI_FORMAT targetFormat,void (*l
     parameters[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[0].DescriptorTable={1,&range};parameters[0].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
     parameters[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[1].Constants={0,0,TurnConstants};parameters[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+    parameters[1].Constants={0,0,RootConstants};parameters[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
     D3D12_ROOT_SIGNATURE_DESC desc{};desc.NumParameters=2;desc.pParameters=parameters;
     desc.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     D3D12_STATIC_SAMPLER_DESC sampler{};sampler.Filter=D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -891,6 +906,8 @@ bool TurnWarp::Initialize(ID3D12Device* device,DXGI_FORMAT targetFormat,void (*l
     if(tintPipeline&&!shaders.tintFade.empty()) {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC fade=state;fade.PS=Code(shaders.tintFade);
         if(FAILED(device->CreateGraphicsPipelineState(&fade,IID_PPV_ARGS(&fadePipeline))))fadePipeline.Reset();
+        fade.RTVFormats[0]=UnormView(targetFormat);
+        if(!fadePipeline||FAILED(device->CreateGraphicsPipelineState(&fade,IID_PPV_ARGS(&plainFadePipeline))))plainFadePipeline.Reset();   // without it: through the eye's own format
     }
     // The death screen's look is optional too: without it the death screen is as the game draws it.
     if(log&&!shaders.lookErrors.empty())log(shaders.lookErrors.c_str());
@@ -1588,32 +1605,40 @@ bool TurnWarp::Vignette(ID3D12Device* device,ID3D12GraphicsCommandList* list,ID3
 // eye may still be in flight, so each eye owns its own immutable uploads.
 bool TurnWarp::Tint(ID3D12Device* device,ID3D12GraphicsCommandList* list,ID3D12Resource* target,const visortint::Constants& tint,
                     ID3D12Resource* picture,int at) {
-    static_assert(visortint::ConstantCount<=TurnConstants);
+    static_assert(visortint::ConstantCount<=RootConstants);
     if(!tintPipeline||!target||(picture&&(!fadePipeline||at<0||at>3)))return false;
     const auto t=target->GetDesc();
     if(!RenderTargetCompatible(t.Format,format)||t.SampleDesc.Count!=1)return false;
+    // The filter works on the encoded colour, so where a texture allows it, it is viewed as UNORM and nothing is converted. Not
+    // the target while anything shows round the rim: that is blended in linear light, as over an eye with no filter.
+    const auto plain=UnormView(format);
+    const bool linear=plain!=format||format==DXGI_FORMAT_R16G16B16A16_FLOAT;
+    const bool rim=tint[0]>0||tint[1]>0||tint[13]>0||tint[19]>0||tint[22]>0||tint[26]>0;
+    const bool plainTarget=picture&&plainFadePipeline&&plain!=format&&!rim&&RenderTargetCompatible(t.Format,plain);
+    bool plainPicture=false;
     D3D12_GPU_DESCRIPTOR_HANDLE read{};
     if(picture) {
         const auto p=picture->GetDesc();
+        plainPicture=plain!=format&&RenderTargetCompatible(p.Format,plain);
         if(!RenderTargetCompatible(p.Format,format)||p.Width!=t.Width||p.Height!=t.Height||p.SampleDesc.Count!=1)return false;
-        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};srv.Format=format;srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};srv.Format=plainPicture?plain:format;srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
         srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;srv.Texture2D.MipLevels=1;
         const UINT step=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         auto cpu=sourceHeap->GetCPUDescriptorHandleForHeapStart();read=sourceHeap->GetGPUDescriptorHandleForHeapStart();
         cpu.ptr+=SIZE_T(step)*(LookDescriptors+at);read.ptr+=UINT64(step)*(LookDescriptors+at);
         device->CreateShaderResourceView(picture,&srv,cpu);
     }
-    D3D12_RENDER_TARGET_VIEW_DESC rtv{};rtv.Format=format;rtv.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;
+    D3D12_RENDER_TARGET_VIEW_DESC rtv{};rtv.Format=plainTarget?plain:format;rtv.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;
     const auto handle=targetHeap->GetCPUDescriptorHandleForHeapStart();
     device->CreateRenderTargetView(target,&rtv,handle);
-    auto constants=tint;constants[3]=UnormView(format)!=format||format==DXGI_FORMAT_R16G16B16A16_FLOAT?1.f:0.f;
+    auto constants=tint;constants[3]=linear&&!plainTarget?1.f:0.f;constants[29]=linear&&!plainPicture?1.f:0.f;
     list->SetGraphicsRootSignature(root.Get());   // without a picture its texture table stays unset: the shader reads none
     if(picture){ID3D12DescriptorHeap* heaps[]={sourceHeap.Get()};list->SetDescriptorHeaps(1,heaps);list->SetGraphicsRootDescriptorTable(0,read);}
     list->SetGraphicsRoot32BitConstants(1,UINT(constants.size()),constants.data(),0);
     list->OMSetRenderTargets(1,&handle,FALSE,nullptr);
     const D3D12_VIEWPORT viewport{0,0,float(t.Width),float(t.Height),0,1};const D3D12_RECT rect{0,0,LONG(t.Width),LONG(t.Height)};
     list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&rect);
-    list->SetPipelineState(picture?fadePipeline.Get():tintPipeline.Get());
+    list->SetPipelineState(plainTarget?plainFadePipeline.Get():picture?fadePipeline.Get():tintPipeline.Get());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);list->DrawInstanced(3,1,0,0);
     return true;
 }

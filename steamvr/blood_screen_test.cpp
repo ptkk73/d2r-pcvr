@@ -252,6 +252,8 @@ int main(){
         for(double t=0;t<4;t+=.01)Check(visortint::Danger(1,t)>=.899f&&visortint::Danger(1,t)<=1,"it swells, never flashes");
         Check(visortint::Danger(0,1)==0&&visortint::Danger(NAN,1)==0&&std::fabs(visortint::Danger(1,visortint::ClockSeconds)-1)<1e-4f,"none is none; the swell runs on over the clock's wrap");
         rim.fade=.4f;Check(visortint::Make(rim,left,left,right,a)&&a[27]==.4f&&a[23]>0,"the colour that goes, beside the glows");
+        rim={};rim.vivid=.4f;Check(visortint::Make(rim,left,left,right,a)&&a[28]==.4f&&a[27]==0&&a[0]==0,"the picture filter alone is a pass");
+        rim={};rim.vivid=2;Check(visortint::Make(rim,left,left,right,a)&&a[28]==1,"at most full strength");
         rim={};rim.shadow={.6f,.5f,.45f,2.5f,0x102030};
         Check(visortint::Make(rim,left,left,right,a)&&a[12]==.6f&&a[13]==.5f&&a[15]==2.5f&&std::fabs(a[17]-32/255.f)<1e-5f&&a[0]==0,"the guard strain shadow alone, in its colour");
         rim={};rim.glows[1]={1.5707963f,.5f};

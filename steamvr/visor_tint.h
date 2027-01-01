@@ -58,14 +58,15 @@ struct Glow {float bearing=0,strength=0;};
 struct Rim {
     float blood=0,smear=0,mana=0,danger=0;
     float fade=0;   // how much of the picture's own colour goes (blood::Fade), where the pass has the picture
+    float vivid=0;   // the picture filter ([render] picture_vivid), 0..1, likewise
     Shadow shadow;
     std::array<Glow,hitdir::Slots> glows{};
     double time=0;
 };
 // TurnWarp::Tint's constants, as its shader's cbuffer lays them out.
-constexpr size_t ConstantCount=28;
+constexpr size_t ConstantCount=32;
 using Constants=std::array<float,ConstantCount>;
-static_assert(20+4*hitdir::Slots==ConstantCount);
+static_assert(24+4*hitdir::Slots==ConstantCount);   // the glows, then the filter (its second place is TurnWarp::Tint's own)
 // The runs' clock wraps where each run's cycle (a whole number of 1/256 Hz) does,
 // and stays small enough for the shader's floats.
 constexpr double ClockSeconds=1024;
@@ -95,6 +96,7 @@ inline bool Make(const Rim& rim,math::Fov eye,math::Fov left,math::Fov right,Con
     }
     static_assert(hitdir::Slots==2);   // the second glow's radius is the first's: its place holds the fade
     out[27]=on(rim.fade);any=any||out[27]>0;
+    out[28]=on(rim.vivid);out[29]=out[30]=out[31]=0;any=any||out[28]>0;
     return any;
 }
 }

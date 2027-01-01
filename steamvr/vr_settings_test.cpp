@@ -1045,6 +1045,15 @@ int main(int argc,char** argv){
             Model o;o.Open(ready);layout::Press(o,{Kind::Set,AreaUnload,0,1},0);
             Check(o.Get()[AreaUnload]==1&&o.Click({Kind::Apply}).changed==(ChangeMask{1}<<AreaUnload),"and saved alone");
         }
+        {   // The picture filter: one strength on Graphics > Effects, Off by default, saved alone.
+            const auto* vivid=content::RowOf(PictureVivid);
+            Check(vivid&&vivid->page==View::Effects&&!vivid->beside&&std::wstring(Definitions[PictureVivid].section)==L"render"&&
+                  std::wstring(Definitions[PictureVivid].key)==L"picture_vivid"&&Defaults()[PictureVivid]==0&&HelpText(PictureVivid)[0]!=0&&
+                  content::ValueText(*vivid,0)=="Off"&&Normalize(PictureVivid,NAN)==0&&Normalize(PictureVivid,-5)==0&&Normalize(PictureVivid,400)==100,
+                  "Vivid picture: [render] picture_vivid, 0 - 100, Off by default, explained, a row on Graphics > Effects");
+            Model o;o.Open(ready);layout::Press(o,{Kind::Set,PictureVivid,0,40},0);
+            Check(o.Get()[PictureVivid]==40&&o.Click({Kind::Apply}).changed==(ChangeMask{1}<<PictureVivid),"and saved alone");
+        }
         // The keys of switches taken out: a file still has them, saved Off, so no setting may read them again.
         for(const auto& d:Definitions)for(const wchar_t* old:{L"fog_passes",L"turn_passes",L"culling_checks",L"small_objects"})
             Check(std::wstring(d.key)!=old,"a taken out switch's key is not used again");
@@ -1139,7 +1148,7 @@ int main(int argc,char** argv){
     {   // Left-handed (#307, hand_role.h): Off by default, experimental, a row of its own, saved alone
         Check(Defaults()[LeftHanded]==0&&std::wstring(Definitions[LeftHanded].section)==L"interactions"&&
               std::wstring(Definitions[LeftHanded].key)==L"left_handed"&&Definitions[LeftHanded].min==0&&Definitions[LeftHanded].max==1&&
-              HelpText(LeftHanded)[0]!=0&&LeftHanded<ChangeMask::Bits&&LeftHanded+1==HeldCollisions&&ControllerMenuSize<AllyHealthBars&&AllyHealthBars+1==DetachedMapPlacement&&GroundMapDistance+1==TeleportSkillAiming&&TeleportSkillAiming+1==LootBeamRuneMin&&LootBeamClassWarlock+1==LootBeamPopularNormal&&LootBeamPopularElite+1==GpuCrashReport&&AdvancedStats+1==HitIndicator&&HitIndicator+1==DeathCamera&&DeathCamera+1==DeathDrain&&DeathDrain+1==DeathSpotlight&&DeathSpotlight+1==WeaponBlood&&WeaponBlood+1==AllyBarStyle&&AllyBarStyle+1==AllyBarScope&&AllyBarScope+1==AllyWristScope&&AllyWristScope+1==WristPortraits&&WristPortraits+1==SeeThroughDetail&&SeeThroughDetail+1==GameMessagePanel&&GameMessagePanel+1==KillEffects&&KillEffects+1==MessageChat&&MessageChat+1==MessageGameInfo&&MessageGameInfo+1==MessageQuotes&&MessageQuotes+1==EffectsProximity&&EffectsProximity+1==CorpseBeam&&CorpseBeam+1==LensCulling&&LensCulling+1==CullingOptimization&&CullingOptimization+1==SkyMemory&&SkyMemory+1==ComfortVignette&&ComfortVignette+1==LeechEffect&&LeechEffect+1==InterfaceOptimization&&InterfaceOptimization+1==SwingPower&&SwingPower+1==AreaUnload&&AreaUnload==Count-1,
+              HelpText(LeftHanded)[0]!=0&&LeftHanded<ChangeMask::Bits&&LeftHanded+1==HeldCollisions&&ControllerMenuSize<AllyHealthBars&&AllyHealthBars+1==DetachedMapPlacement&&GroundMapDistance+1==TeleportSkillAiming&&TeleportSkillAiming+1==LootBeamRuneMin&&LootBeamClassWarlock+1==LootBeamPopularNormal&&LootBeamPopularElite+1==GpuCrashReport&&AdvancedStats+1==HitIndicator&&HitIndicator+1==DeathCamera&&DeathCamera+1==DeathDrain&&DeathDrain+1==DeathSpotlight&&DeathSpotlight+1==WeaponBlood&&WeaponBlood+1==AllyBarStyle&&AllyBarStyle+1==AllyBarScope&&AllyBarScope+1==AllyWristScope&&AllyWristScope+1==WristPortraits&&WristPortraits+1==SeeThroughDetail&&SeeThroughDetail+1==GameMessagePanel&&GameMessagePanel+1==KillEffects&&KillEffects+1==MessageChat&&MessageChat+1==MessageGameInfo&&MessageGameInfo+1==MessageQuotes&&MessageQuotes+1==EffectsProximity&&EffectsProximity+1==CorpseBeam&&CorpseBeam+1==LensCulling&&LensCulling+1==CullingOptimization&&CullingOptimization+1==SkyMemory&&SkyMemory+1==ComfortVignette&&ComfortVignette+1==LeechEffect&&LeechEffect+1==InterfaceOptimization&&InterfaceOptimization+1==SwingPower&&SwingPower+1==AreaUnload&&AreaUnload+1==PictureVivid&&PictureVivid==Count-1,
               "Left-handed: Off by default, [interactions] left_handed Off / On, explained, its own change bit, appended after the haptics (Weapons collide after it)");
         const auto* row=content::RowOf(LeftHanded);
         Check(row&&!row->beside&&row->page==View::Hands&&row->kind==content::RowKind::Toggle&&std::strcmp(row->label,"Left-handed (experimental)")==0&&
@@ -1355,7 +1364,7 @@ int main(int argc,char** argv){
             Check(RowEnabled(defaults,key)&&Normalize(key,0)==0&&defaults[key]==1,"aura controls default visible and allow explicit Off");
         }
         int rows=0;for(const auto& row:content::Menu().rows)if(row.page==View::Effects)++rows;
-        Check(rows==10,"Effects contains four protection, charges, two aura, two shout controls and leech");
+        Check(rows==11,"Effects contains four protection, charges, two aura, two shout controls, leech and the picture filter");
     }
     {
         const int index=content::KeyOfId("interactions.controller_menu_size");

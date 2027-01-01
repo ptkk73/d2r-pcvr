@@ -9336,6 +9336,7 @@ bool SettleFrame() {
     return true;
 }
 void FreeLookCopies(bool on);
+void LatchPictureFilter(bool world);
 // [render] lens_culling: each eye's drawn area, from the field of view the runtime reports for that eye this frame.
 // world: the game world fills the eyes, behind its menus on their own panel too; a flat menu's or a movie's picture is
 // always drawn whole.
@@ -9513,6 +9514,7 @@ bool Begin(bool pair=false) {
         }
         if(replayPair)ReplayRight();
         LatchDrawnAreas(loaded&&!panelMode&&!deathMenuMode&&!endScreenMode&&!cinemaMode&&!campfirePointer.load()&&!replayPair);
+        LatchPictureFilter(loaded&&!panelMode&&!endScreenMode&&!cinemaMode&&!campfirePointer.load());   // the death screen's world too
         static int lastProjectionMode=-1;
         if(lastProjectionMode!=int(centered)) {
             const auto& f=views[0].fov;char b[192];
@@ -9549,7 +9551,7 @@ bool Begin(bool pair=false) {
         }
         if(panelMode)PlaceMainMenu();
     }
-    if(!valid)LatchDrawnAreas(false);
+    if(!valid){LatchDrawnAreas(false);LatchPictureFilter(false);}
     timing.locateMs=Milliseconds()-locateStart;
     const double inputStart=Milliseconds();Input();timing.inputMs=Milliseconds()-inputStart;return true;
 }
@@ -9861,24 +9863,40 @@ bool LayDeathLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye
 bool VisorShown() {return !panelMode&&!deathMenuMode&&inWorld&&inWorld()&&gamestate::LocalPlayer()&&!campfirePointer.load();}
 // How much of the world's colour low life takes, 0..blood::FadeMost: none from blood::FadeFrom life up.
 float LifeFade() {return blood::Fade(dangerTint.value);}
-// While it takes any, an eye is put together here in place of its swapchain image, everything in it: the game's
-// picture, the hands' elements, the potions. LayVisorTint then draws it into the image, its colour faded and the
-// blood over it, in one pass. RENDER_TARGET between uses; one for both eyes, as their lists run in turn on one queue.
-// Null: nothing to fade (the eye goes straight into its image).
+// The picture filter ([render] picture_vivid), 0..1, as this frame's eyes take it (LatchPictureFilter): the same for
+// the drawn eye and the turned one.
+float pictureVivid=0;
+// world: the game's world fills the eyes. A flat menu, a movie and the loading screens keep their own picture.
+void LatchPictureFilter(bool world) {
+    // While VR Settings is open its row shows at once in the world behind it, before Apply (as Lens culling's).
+    auto values=vrsettings::Read().values;
+    if(settingsModel.open&&settingsModel.ready)values=settingsModel.Get();
+    const float chosen=values[settings::PictureVivid];
+    pictureVivid=world?chosen/100:0.f;
+    static int told=0;
+    if(const int vivid=int(std::lround(chosen));vivid!=told) {
+        told=vivid;
+        char line[64];std::snprintf(line,sizeof line,"Frame picture filter: vivid %d%%",vivid);Say(line);
+    }
+}
+// While either wants the finished picture, an eye is put together here in place of its swapchain image, everything in
+// it: the game's picture, the hands' elements, the potions. LayVisorTint then draws it into the image, filtered, its
+// colour faded and the blood over it, in one pass. RENDER_TARGET between uses; one for both eyes, as their lists run in turn on one queue.
+// Null: nothing to filter or fade (the eye goes straight into its image).
 ComPtr<ID3D12Resource> fadeCanvas;bool fadeCanvasFailed=false;
 ID3D12Resource* FadeCanvas(ID3D12Resource* image) {
-    if(fadeCanvasFailed||!(LifeFade()>.004f)||!VisorShown())return nullptr;
+    if(fadeCanvasFailed||!(pictureVivid>.004f||(LifeFade()>.004f&&VisorShown())))return nullptr;
     if(!turnWarpTried){turnWarpTried=true;turnWarp.Initialize(device.Get(),turnFormat,&Say);}
     const auto d=image->GetDesc();
     if(!fadeCanvas&&turnWarp.FadeReady()) {
         D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
         auto r=d;r.Alignment=0;r.MipLevels=1;r.Format=TypelessFamily(turnFormat);r.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         if(r.Format!=DXGI_FORMAT_UNKNOWN)
-            Hr(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&r,D3D12_RESOURCE_STATE_RENDER_TARGET,nullptr,IID_PPV_ARGS(&fadeCanvas)),"create low life canvas");
+            Hr(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&r,D3D12_RESOURCE_STATE_RENDER_TARGET,nullptr,IID_PPV_ARGS(&fadeCanvas)),"create eye picture canvas");
     }
     if(!fadeCanvas) {
         fadeCanvasFailed=true;
-        Say("Frame visor tint: the world keeps its color at low life (no pass or no texture for it)");
+        Say("Frame visor tint: no picture filter, and the world keeps its color at low life (no pass or no texture for it)");
         return nullptr;
     }
     const auto c=fadeCanvas->GetDesc();
@@ -9888,17 +9906,21 @@ ID3D12Resource* FadeCanvas(ID3D12Resource* image) {
 // (RENDER_TARGET, and left so): blood, low mana, guard strain and the hit direction glows.
 // canvas: the eye's picture is there, not in the image yet (FadeCanvas).
 bool LayRim(ID3D12GraphicsCommandList* list,ID3D12Resource* image,int eye,ID3D12Resource* canvas) {
-    if(!VisorShown())return false;
+    const bool shown=VisorShown();   // not so on the death screen: the picture filter alone
+    if(!shown&&!canvas)return false;
     visortint::Rim rim;
-    rim.time=interactionInput.time;rim.blood=bloodTint.value;rim.smear=bloodTint.smear;rim.danger=dangerTint.value;
-    rim.mana=visortint::Mana(arcaneOutput.visible?arcaneOutput.intensity:0.f);
-    rim.shadow=strainShadow;
+    rim.time=interactionInput.time;
+    if(shown) {
+        rim.blood=bloodTint.value;rim.smear=bloodTint.smear;rim.danger=dangerTint.value;
+        rim.mana=visortint::Mana(arcaneOutput.visible?arcaneOutput.intensity:0.f);
+        rim.shadow=strainShadow;
+    }
     // Hits: the way is turned into the head's heading every frame, so a glow follows a turn and goes
     // once the attacker is in view ahead. None in cinematics, the settings or the calibration.
     const auto now=GetTickCount64();
     std::array<hitdir::Hit,hitdir::Slots> live{};int n=0;
     {std::lock_guard lock(hitMutex);n=hitBoard.Live(now,live);}
-    if(n&&!(cinemaMode&&!spatialMode)&&!settingsModel.open&&!bodyCalibration.Active()&&
+    if(shown&&n&&!(cinemaMode&&!spatialMode)&&!settingsModel.open&&!bodyCalibration.Active()&&
        stageWorld.valid&&now>=stageWorld.at&&now-stageWorld.at<=250&&vrsettings::Read().values[settings::HitIndicator]>.5f) {
         for(int i=0;i<n;++i) {
             const auto& hit=live[size_t(i)];float bearing=0;
@@ -9908,7 +9930,8 @@ bool LayRim(ID3D12GraphicsCommandList* list,ID3D12Resource* image,int eye,ID3D12
     }
     const auto fov=[](const XrView& v){return math::Fov{v.fov.angleLeft,v.fov.angleRight,v.fov.angleDown,v.fov.angleUp};};
     visortint::Constants tint{};
-    rim.fade=canvas?LifeFade():0.f;
+    rim.fade=canvas&&shown?LifeFade():0.f;
+    rim.vivid=canvas?pictureVivid:0.f;
     if(!visortint::Make(rim,fov(views[eye&1]),fov(views[0]),fov(views[1]),tint))return false;
     if(!turnWarpTried){turnWarpTried=true;turnWarp.Initialize(device.Get(),turnFormat,&Say);}
     const bool laid=turnWarp.Tint(device.Get(),list,image,tint,canvas,(eye&1)*2+int(frameSerial&1));

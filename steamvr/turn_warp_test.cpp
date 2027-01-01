@@ -621,6 +621,40 @@ static void Sharpness(Gpu& gpu,bool typeless) {
     std::printf("Sharper read passed (%s target): more contrast at half a pixel, whole pixels exact, no ring at a step\n",typeless?"typeless":"typed");
 }
 
+// The picture filter (TurnWarp::Tint with a picture, visortint::Rim::vivid): at none the picture is copied; more vivid
+// spreads a pale colour, and grays stay gray, black black and white white. The same colours come out while something
+// shows round the rim, when the target is written in linear light (typeless: read and written as UNORM otherwise).
+static void Filter(Gpu& gpu,bool typeless) {
+    framevr::TurnWarp warp;
+    Check(warp.Initialize(gpu.device.Get(),DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,nullptr)&&warp.FadeReady(),"filter pipeline");
+    constexpr UINT side=64;
+    auto picture=gpu.Texture(side,side,typeless?DXGI_FORMAT_R8G8B8A8_TYPELESS:DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D12_RESOURCE_FLAG_NONE,D3D12_RESOURCE_STATE_COPY_DEST);
+    auto target=gpu.Texture(side,side,typeless?DXGI_FORMAT_R8G8B8A8_TYPELESS:DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const auto rgb=[](uint32_t r,uint32_t g,uint32_t b){return r|g<<8|b<<16|0xffu<<24;};
+    std::vector<uint32_t> texels(side*side);   // 16 wide each: a pale red, gray, black, white
+    const uint32_t flat[4]={rgb(150,120,120),rgb(128,128,128),rgb(0,0,0),rgb(255,255,255)};
+    for(UINT y=0;y<side;++y)for(UINT x=0;x<side;++x)texels[y*side+x]=flat[x/16];
+    gpu.Upload(picture.Get(),texels,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    const auto filtered=[&](float vivid,bool rim){
+        framevr::visortint::Constants c{};
+        c[4]=-.1f;c[5]=.1f;c[6]=.1f;c[7]=-.1f;c[8]=c[9]=1;c[12]=c[14]=c[15]=1;   // a narrow view, nothing round its rim
+        c[28]=vivid;if(rim){c[12]=5;c[13]=.5f;c[14]=.1f;}   // a guard strain shadow, far outside this view
+        return gpu.Drawn(target.Get(),[&]{Check(warp.Tint(gpu.device.Get(),gpu.list.Get(),target.Get(),c,picture.Get(),0),"filter pass");});
+    };
+    const auto middle=[&](const std::vector<uint32_t>& out,UINT part){return out[48*side+part*16+8];};
+    const auto none=filtered(0,false),vivid=filtered(1,false),beside=filtered(1,true);
+    bool same=true;for(size_t i=0;i<none.size();++i)same=same&&Same(none[i],texels[i]);
+    Check(same,"no filter: the picture as it is");
+    same=true;for(size_t i=0;i<vivid.size();++i)same=same&&Same(beside[i],vivid[i]);
+    Check(same,"the same colours with something round the rim");
+    const auto spread=[](uint32_t v){return int(v&255)-int((v>>8)&255);};
+    Check(spread(middle(vivid,0))>spread(flat[0])+5,"more vivid: a pale red gets redder");
+    const uint32_t gray=middle(vivid,1);
+    Check(std::abs(spread(gray))<=1&&std::abs(int(gray&255)-int((gray>>16)&255))<=1,"more vivid: gray stays gray");
+    Check(Same(middle(vivid,2),flat[2])&&Same(middle(vivid,3),flat[3]),"more vivid: black and white stay");
+    std::printf("Picture filter passed (%s target): copy, stronger color, the same beside a rim, gray, black and white kept\n",typeless?"typeless":"typed");
+}
+
 // [render] lens_culling (TurnDrawnAreas): a picture drawn only in its left three quarters, turned. The drawn area is written,
 // the rest is black; past the drawn picture's drawn area its edge is drawn out, never the void outside it.
 static void DrawnAreas(Gpu& gpu,bool typeless) {
@@ -804,7 +838,7 @@ int main(int argc,char** argv) {try {
     Math();Gpu gpu;Precompiled(gpu);Vignette(gpu,typeless);
     for(bool on:{true,false}){
         quick=on;std::printf("[render] turn_all_passes=%d\n",on?0:1);
-        Turn(gpu,typeless);Move(gpu,typeless);KeepNear(gpu,typeless);KeepEffects(gpu,typeless);Rims(gpu,typeless);Sharpness(gpu,typeless);DrawnAreas(gpu,typeless);Lay(gpu,typeless);
+        Turn(gpu,typeless);Move(gpu,typeless);KeepNear(gpu,typeless);KeepEffects(gpu,typeless);Rims(gpu,typeless);Sharpness(gpu,typeless);Filter(gpu,typeless);DrawnAreas(gpu,typeless);Lay(gpu,typeless);
     }
     return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}}

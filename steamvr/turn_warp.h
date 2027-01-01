@@ -199,7 +199,7 @@ class TurnWarp {
     Microsoft::WRL::ComPtr<ID3D12PipelineState> rimPipeline;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> lookRoot;   // Look
     Microsoft::WRL::ComPtr<ID3D12PipelineState> lookPipeline;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> tintPipeline,fadePipeline;   // Tint, over the target and from a picture, with root
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> tintPipeline,fadePipeline,plainFadePipeline;   // Tint, over the target and from a picture (plain: into its UNORM view), with root
     Microsoft::WRL::ComPtr<ID3D12PipelineState> vignettePipeline;bool vignetteTried=false;   // Vignette, with root
     Microsoft::WRL::ComPtr<ID3D12RootSignature> shockRoot;   // Shock
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shockPipeline;
@@ -272,7 +272,7 @@ public:
     // Low life's blood, low mana, guard strain and hits round the view (visor_tint.h), blended
     // over target (RENDER_TARGET; the eye format, or typeless). Reads nothing. With picture
     // (PIXEL_SHADER_RESOURCE, the target's size, the eye format or typeless) that is drawn into
-    // target, its colour faded first (visortint::Rim::fade), then the same over it; at 0-3: its
+    // target, made more vivid and its colour faded first (visortint::Rim::vivid, fade), then the same over it; at 0-3: its
     // own descriptor, two an eye, shared with Look.
     bool TintReady() const {return tintPipeline!=nullptr;}
     bool FadeReady() const {return fadePipeline!=nullptr;}

@@ -320,7 +320,7 @@ inline constexpr ContentSection SectionTable[]={
     {View::Frames,"Frame generation"},
     {View::Optimization,"Effects"},{View::Optimization,"Culling"},
     {View::Environment,"Sky and dungeons"},{View::Environment,"Glow and equipment"},
-    {View::Effects,"Armor"},{View::Effects,"Auras and shouts"},{View::Effects,"Combat"},
+    {View::Effects,"Armor"},{View::Effects,"Auras and shouts"},{View::Effects,"Combat and picture"},
     {View::Diagnostics,"Graphics card"},
 };
 
@@ -1057,8 +1057,12 @@ inline constexpr Override Overrides[]={
     {.id="render.player_shout_visual",.page=View::Effects,.section="Auras and shouts",.kind=RowKind::Choice,.label="Your shout buffs",.help="Shout, Battle Orders and Battle Command visuals on you. Independent of auras. Bonuses stay active; enemy and unknown effects stay visible.",FRAMEVR_OPTIONS(ShoutVisualOptions)},
     {.id="render.summon_shout_visual",.page=View::Effects,.section="Auras and shouts",.kind=RowKind::Toggle,.label="Friendly shout buffs",.help="Shout, Battle Orders and Battle Command visuals on your summons and mercenary. Independent of auras; bonuses stay active.",.beside=true,.besideLabel="Friendly"},
     // Leech wisps (leech_wisps.h; owner 2026-12-30), On by default.
-    {.id="gameplay.leech_wisps",.page=View::Effects,.section="Combat",.kind=RowKind::Toggle,.label="Life and mana leech",
+    {.id="gameplay.leech_wisps",.page=View::Effects,.section="Combat and picture",.kind=RowKind::Toggle,.label="Life and mana leech",
      .help="When your hit steals life or mana, a soft glow passes from the monster through your weapon into you: red for life, blue for mana. Leech itself is unchanged."},
+    // The picture filter: one strength, shown in the world at once while the menu is open (LatchPictureFilter).
+    {.id="render.picture_vivid",.page=View::Effects,.section="Combat and picture",.kind=RowKind::Slider,.label="Vivid picture",
+     .help="Stronger colors and contrast in the whole game world. You see it at once behind this menu. Costs a little graphics card time.",
+     .format={.unit="%"},FRAMEVR_NAMES(OffAtZero)},
     // Graphics > Diagnostics: three switches, each off by default (owner, 2026-12-11: diagnostics on a page of their own).
     {.id="debug.gpu_crash_report",.page=View::Diagnostics,.section="Graphics card",.kind=RowKind::Toggle,.label="GPU crash report",
      .help="For crashes after a short freeze: logs what the graphics card was drawing to d2r-gpu-crash.log. Costs a few % of GPU. Takes effect after a restart.",
