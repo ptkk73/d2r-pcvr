@@ -1675,8 +1675,8 @@ weaponblood::Dust wipeDust;elements::Scene wipeDustScene;
 // (StepLeech) and both eyes draw them with the hands'. With none about, a frame reads one atomic.
 leech::Wisps leechWisps;elements::Scene leechScene;
 std::atomic<bool> leechOn{true},leechNew{false};   // VR Settings > Graphics > Effects > Life and mana leech ([gameplay] leech_wisps)
-struct LeechNote {float dx=0,dz=0;bool life=false,mana=false;int hand=0;uint64_t at=0;};
-std::mutex leechMutex;LeechNote leechNote;   // the latest hit's, both kinds kept until a frame takes it
+struct LeechNote {float dx=0,dz=0,life=0,mana=0;int hand=0;uint64_t at=0;};   // life, mana: shares of the hero's whole
+std::mutex leechMutex;LeechNote leechNote;   // the latest hit's, what came before it added until a frame takes it
 // Each spell hand's element (elements::Element), opacity and when (ms; 0 none), for its light on the world
 // (vrcam, another thread: ElementalHandLight).
 std::atomic<int> elementalLightElement[2]{};std::atomic<float> elementalLightOpacity[2]{};std::atomic<uint64_t> elementalLightAt[2]{};
@@ -10002,8 +10002,8 @@ void LayVignette(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye)
 }
 // Leeched life and mana, on the monster and down the weapon that struck (leech_wisps.h), before an eye is drawn.
 void StepLeech() {
+    if(!leechNew.load(std::memory_order_relaxed)&&!leechWisps.Count()){if(leechScene.count)leechScene.count=0;return;}
     const bool fresh=leechNew.exchange(false);
-    if(!fresh&&!leechWisps.Count()){if(leechScene.count)leechScene.count=0;return;}
     const auto session=gamestate::LocalPlayer();const auto now=GetTickCount64();
     const auto& in=interactionInput;const auto& w=stageWorld;
     if(fresh&&leechOn.load(std::memory_order_relaxed)&&in.active&&w.valid&&now>=w.at&&now-w.at<=250) {
@@ -10012,7 +10012,7 @@ void StepLeech() {
         math::Vec from{};
         if(note.at&&now>=note.at&&now-note.at<=250&&in.tracked[note.hand]&&
            leech::From(note.dx,note.dz,w.base,w.origin,w.eyeHeight,w.upm,from)) {
-            leechWisps.Burst(session,now,from,note.hand,note.life,note.mana);
+            leechWisps.Burst(session,now,from,in.hand[note.hand].p,note.hand,note.life,note.mana);
             static bool told=false;
             if(!told&&leechWisps.Count()){told=true;Say(elementalRenderer.Sprites()?"Frame leech wisps: first leech shown":
                 "Frame leech wisps: the spell textures are missing, so none show (run Update / repair)");}
@@ -10036,7 +10036,13 @@ void StepLeech() {
             routes[1].tip=routes[1].hand+limb;routes[1].other=routes[1].hand-limb;routes[1].weapon=routes[1].bow=true;
         }
     }
-    leechWisps.Step(session,now,routes,in.head.p-math::Vec{0,leech::ChestDrop,0},leechScene);
+    leech::Sight sight;sight.head=in.head;
+    const auto& l=views[0].fov;const auto& r=views[1].fov;
+    const float left=std::tan(std::max(-l.angleLeft,-r.angleLeft)),right=std::tan(std::max(l.angleRight,r.angleRight));
+    const float up=std::tan(std::max(l.angleUp,r.angleUp)),down=std::tan(std::max(-l.angleDown,-r.angleDown));
+    const float picture=(std::tan(l.angleRight)-std::tan(l.angleLeft))*(std::tan(l.angleUp)-std::tan(l.angleDown));
+    if(std::isfinite(left+right+up+down+picture)&&std::min({left,right,up,down,picture})>.1f){sight.side=std::max(left,right);sight.up=up;sight.down=down;sight.picture=picture;}
+    leechWisps.Step(session,now,routes,in.head.p-math::Vec{0,leech::ChestDrop,0},sight,leechScene);
 }
 bool BossLookWanted();
 bool LayBossLook(ID3D12GraphicsCommandList* list,ID3D12Resource* target,int eye,const EyeWorld& world,D3D12_RESOURCE_STATES state);
@@ -10168,7 +10174,7 @@ bool TurnEye(int i) {
         elementalRenderer.Render(e.commands.Get(),image,unsigned(i),{V(now.pose.position),Q(now.pose.orientation)},
             {now.fov.angleLeft,now.fov.angleRight,now.fov.angleDown,now.fov.angleUp},wipeDustScene);
     if(!panelMode&&!spatialMode&&!settingsModel.open&&interactionInput.active&&elementalRenderer.Sprites()&&
-       elements::Current(leechScene,gamestate::LocalPlayer(),GetTickCount64()))
+       leechScene.count&&elements::Current(leechScene,gamestate::LocalPlayer(),GetTickCount64()))
         elementalRenderer.Render(e.commands.Get(),image,unsigned(i),{V(now.pose.position),Q(now.pose.orientation)},
             {now.fov.angleLeft,now.fov.angleRight,now.fov.angleDown,now.fov.angleUp},leechScene);
     if(turned){LayVignette(e.commands.Get(),image,i);LayVisorTint(e.commands.Get(),shown,i,canvas);}
@@ -10641,7 +10647,7 @@ bool Copy(ID3D12Resource* src,Eye& e,reshade::api::command_queue* rq) {
     if(blood)PaintBlades(e.commands.Get(),src,eye);
     if(weaponblood::enabled.load(std::memory_order_relaxed))
         wipeDust.Step(gamestate::LocalPlayer(),GetTickCount64(),wipeDustScene);
-    StepLeech();
+    if(!eyes[eye^1].copied)StepLeech();   // once for a pair: both eyes draw the same wisps
     turnKept[eye]=keepTurns&&KeepTurn(e.commands.Get(),src,int(eye),D3D12_RESOURCE_STATE_COPY_SOURCE);
     turnAreas[eye]=eyeAreas[eye];
     // and where the game's effects were in it (TurnDepth::keepEffects)
@@ -10720,7 +10726,7 @@ bool Copy(ID3D12Resource* src,Eye& e,reshade::api::command_queue* rq) {
             {v.fov.angleLeft,v.fov.angleRight,v.fov.angleDown,v.fov.angleUp},wipeDustScene);
     }
     if(!panelMode&&!spatialMode&&!settingsModel.open&&interactionInput.active&&elementalRenderer.Sprites()&&
-       elements::Current(leechScene,gamestate::LocalPlayer(),GetTickCount64())) {
+       leechScene.count&&elements::Current(leechScene,gamestate::LocalPlayer(),GetTickCount64())) {
         const auto& v=views[eye];
         elementalRenderer.Render(e.commands.Get(),dest,eye,{V(v.pose.position),Q(v.pose.orientation)},
             {v.fov.angleLeft,v.fov.angleRight,v.fov.angleDown,v.fov.angleUp},leechScene);
@@ -13556,13 +13562,13 @@ bool GuardBroken() {return guardBroken.load();}
 void HitFrom(uint32_t source,bool missile,float dx,float dy) {
     std::lock_guard lock(hitMutex);hitBoard.Note(source,missile,dx,dy,GetTickCount64());   // false: on the player's spot, no way to show
 }
-void Leeched(float dx,float dz,bool life,bool mana,int hand) {
-    if(!leechOn.load(std::memory_order_relaxed)||(!life&&!mana)||!std::isfinite(dx+dz))return;
+void Leeched(float dx,float dz,float life,float mana,int hand) {
+    if(!leechOn.load(std::memory_order_relaxed)||!std::isfinite(dx+dz+life+mana)||(life<=0&&mana<=0))return;
     const auto now=GetTickCount64();
     {
         std::lock_guard lock(leechMutex);
-        const bool waiting=leechNote.at&&now-leechNote.at<=250;   // another hit no frame has shown yet: its kinds stay
-        leechNote={dx,dz,life||(waiting&&leechNote.life),mana||(waiting&&leechNote.mana),hand==1?1:0,now};
+        const bool waiting=leechNote.at&&now-leechNote.at<=250;   // another hit no frame has shown yet: what it gave stays
+        leechNote={dx,dz,life+(waiting?leechNote.life:0),mana+(waiting?leechNote.mana:0),hand==1?1:0,now};
     }
     leechNew=true;
 }
