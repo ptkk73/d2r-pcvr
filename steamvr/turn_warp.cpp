@@ -215,12 +215,14 @@ float3 Stored(float3 c){return lerp(c/12.92,pow((c+.055)/1.055,2.4),step(.04045,
 static const float3 weights=float3(.299,.587,.114);
 // The picture filter, one look for the whole game.
 // More vivid: pale colours gain more than strong ones, and light parts lift while dark ones deepen a little; black and
-// white stay where they are.
+// white stay where they are. Each step keeps short of the ends (a fifth, a tenth of the way left), so fire, skin and
+// lit stone keep their shades at full strength.
 float3 Vivid(float3 c) {
-    const float strong=saturate(max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b)));
-    c=max(lerp(dot(c,weights).xxx,c,1+.6*filter.x*(1-strong)),0);
-    const float y=saturate(dot(c,weights)),top=max(c.r,max(c.g,c.b));
-    return c*min(1+filter.x*(1-y)*(y-.25),max(1,1/max(top,1e-4)));   // no channel is pushed past white: that would turn its hue
+    const float much=1.5*filter.x,y=dot(c,weights),low=min(c.r,min(c.g,c.b)),high=max(c.r,max(c.g,c.b));
+    const float room=max(min(y/max(y-low,1e-4),(1-y)/max(high-y,1e-4))-1,0);   // how far until a channel is at black or white
+    c=max(lerp(y.xxx,c,1+min(.6*much*(1-saturate(high-low)),.8*room)),0);
+    const float lit=saturate(y),top=max(c.r,max(c.g,c.b));
+    return c*min(1+much*(1-lit)*(lit-.25),max(1,.1+.9/max(top,1e-4)));
 }
 // Every pixel of the finished picture alike: things, flames, spells, sky. Its saturation goes by the same share whatever
 // the color, its brightness stays. Mixed with its gray instead, a pure blue or orange flame kept far more of its color
