@@ -633,7 +633,8 @@ static void Filter(Gpu& gpu,bool typeless) {
     const auto rgb=[](uint32_t r,uint32_t g,uint32_t b){return r|g<<8|b<<16|0xffu<<24;};
     std::vector<uint32_t> texels(side*side);   // 16 wide each: a pale red, gray, black, white
     const uint32_t flat[4]={rgb(150,120,120),rgb(128,128,128),rgb(0,0,0),rgb(255,255,255)};
-    for(UINT y=0;y<side;++y)for(UINT x=0;x<side;++x)texels[y*side+x]=flat[x/16];
+    const uint32_t ends[4]={rgb(220,220,220),rgb(240,240,240),rgb(235,125,30),rgb(102,26,13)};   // above them: two light grays, fire, a dark red
+    for(UINT y=0;y<side;++y)for(UINT x=0;x<side;++x)texels[y*side+x]=(y<32?ends:flat)[x/16];
     gpu.Upload(picture.Get(),texels,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     const auto filtered=[&](float vivid,bool rim){
         framevr::visortint::Constants c{};
@@ -642,13 +643,17 @@ static void Filter(Gpu& gpu,bool typeless) {
         return gpu.Drawn(target.Get(),[&]{Check(warp.Tint(gpu.device.Get(),gpu.list.Get(),target.Get(),c,picture.Get(),0),"filter pass");});
     };
     const auto middle=[&](const std::vector<uint32_t>& out,UINT part){return out[48*side+part*16+8];};
-    const auto none=filtered(0,false),vivid=filtered(1,false),beside=filtered(1,true);
+    const auto none=filtered(0,false),part=filtered(.5f,false),vivid=filtered(1,false),beside=filtered(1,true);
     bool same=true;for(size_t i=0;i<none.size();++i)same=same&&Same(none[i],texels[i]);
     Check(same,"no filter: the picture as it is");
     same=true;for(size_t i=0;i<vivid.size();++i)same=same&&Same(beside[i],vivid[i]);
     Check(same,"the same colours with something round the rim");
     const auto spread=[](uint32_t v){return int(v&255)-int((v>>8)&255);};
     Check(spread(middle(vivid,0))>spread(flat[0])+5,"more vivid: a pale red gets redder");
+    Check(spread(middle(vivid,0))>spread(middle(part,0))+3,"and redder still at full strength");
+    const auto end=[&](UINT part){return vivid[16*side+part*16+8];};
+    Check((end(1)&255)>(end(0)&255)+2&&(end(1)&255)<255,"full strength: light grays stay apart, short of white");
+    Check((end(2)&255)<255&&((end(2)>>16)&255)>0&&((end(3)>>8)&255)>((end(3)>>16)&255)&&((end(3)>>16)&255)>0,"fire and a dark red keep every channel");
     const uint32_t gray=middle(vivid,1);
     Check(std::abs(spread(gray))<=1&&std::abs(int(gray&255)-int((gray>>16)&255))<=1,"more vivid: gray stays gray");
     Check(Same(middle(vivid,2),flat[2])&&Same(middle(vivid,3),flat[3]),"more vivid: black and white stay");
