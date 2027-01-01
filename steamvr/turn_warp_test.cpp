@@ -633,7 +633,7 @@ static void Filter(Gpu& gpu,bool typeless) {
     const auto rgb=[](uint32_t r,uint32_t g,uint32_t b){return r|g<<8|b<<16|0xffu<<24;};
     std::vector<uint32_t> texels(side*side);   // 16 wide each: a pale red, gray, black, white
     const uint32_t flat[4]={rgb(150,120,120),rgb(128,128,128),rgb(0,0,0),rgb(255,255,255)};
-    const uint32_t ends[4]={rgb(220,220,220),rgb(240,240,240),rgb(250,130,30),rgb(102,26,13)};   // above them: two light grays, fire, a dark red
+    const uint32_t ends[4]={rgb(220,220,220),rgb(240,240,240),rgb(235,125,30),rgb(102,26,13)};   // above them: two light grays, fire, a dark red
     for(UINT y=0;y<side;++y)for(UINT x=0;x<side;++x)texels[y*side+x]=(y<32?ends:flat)[x/16];
     gpu.Upload(picture.Get(),texels,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     const auto filtered=[&](float vivid,bool rim){
