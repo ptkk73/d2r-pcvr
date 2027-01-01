@@ -705,7 +705,7 @@ sets the page's rows back to their defaults, with **Undo reset** for 6 seconds.
 | Comfort > Moving | Smooth turning with its snap angle or turn speed, and movement speed |
 | Comfort > Body | Seated play, **Height and arm span** (**Calibrate body**, **Set eye height**) with the **T cross to calibrate** switch under it (standing only), and the belt's height and reach |
 | Controls > Hands | **Walk direction**, **Left-handed (experimental)** (mirrors the hands, buttons, sticks, menu laser, wrist HUD, held menu, class motions and the words that name them), **Sticks stay right-handed** under it while it is on (the left stick still walks and the right one turns; Off by default), **Stick toggle** and button names |
-| Controls > Experimental | Features still being tried out, all Off by default: **Swing power** |
+| Controls > Experiments | Features still being tried out, all Off by default: **Swing power** |
 | Controls > Vibration | Overall vibration and separate melee, short melee taps, bow draw, bow/throw release, spell, loot/potion/menu and alert strengths; **Feel it** on a row's card |
 | Interface > Wrist | Life and mana location and tilt, skill cooldowns between the orbs, map and compass location, map view (Isometric, Top-down, Full map or Full top-down), turning the map with you, buffs and companions |
 | Interface > Menus | Menu distance with **Hold menu** beside it (Leather by default: the tabbed menu on a hide in your left hand; Menu only: no hide; Off) and item details delay |
@@ -1625,7 +1625,7 @@ and trigger/button melee were:
     it judges contacts) gives contacts, full and lighter ones, the mean and lowest
     share and the current weapon's need; `[debug] melee_trace=1` adds
     `heft=` and the hand's travel to each traced contact.
-  - **Swing power** (experimental, 2026-12-30; VR Settings > Controls > Experimental, `[gameplay] swing_power`, 0 by
+  - **Swing power** (experimental, 2026-12-30; VR Settings > Controls > Experiments, `[gameplay] swing_power`, 0 by
     default; `swing_power.h`): the hand's speed decides how hard a swing lands, so light left-right wiping no longer
     takes the full hits. The speed is the hand's own (tracking space, so walking adds nothing), not the blade tip's,
     the fastest over any 20 ms in the last 0.15 s of the stroke before the contact. At `swing_power_slow` (2 m/s) or

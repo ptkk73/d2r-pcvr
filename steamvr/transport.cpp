@@ -8792,7 +8792,7 @@ void Input() {
         sample.reactions=uint8_t((gestureSettings[settings::HitStagger]>.5f?hitreact::Stagger:0)|
                                  (gestureSettings[settings::HitKnockback]>.5f?hitreact::Knockback:0));
         sample.weight=heftNeed(0,true);
-        sample.swingPower=gestureSettings[settings::SwingPower]>.5f;   // swing_power.h; VR Settings > Controls > Experimental, off by default
+        sample.swingPower=gestureSettings[settings::SwingPower]>.5f;   // swing_power.h; VR Settings > Controls > Experiments, off by default
         propWeaponWeight[0]=sample.weight;   // the props' world: this hand's striking mass (prop_heft.h)
         // Melee-skill contact adapter: each hand's strikes carry its own trigger
         // skill when that is a confirmed strike skill (strike_skills.h). The

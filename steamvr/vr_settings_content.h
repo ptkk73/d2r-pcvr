@@ -251,7 +251,7 @@ inline constexpr ContentPage PageTable[]={
     {View::Hands,"Hands",Group::Controls,Icon::Controls,"Your hands and controllers: which hand does what, and whose button names.",true},
     {View::Vibration,"Vibration",Group::Controls,Icon::Haptics,"Controller vibration. Feel it uses the strength shown here, before you apply.",true},
     // Features still being tried out, all Off by default. Under Controls: Gameplay's group already has the 6 pages one can hold.
-    {View::Experimental,"Experimental",Group::Controls,Icon::Star,"New features still being tested, all Off at first. They may change or go away.",true},
+    {View::Experimental,"Experiments",Group::Controls,Icon::Star,"New features still being tested, all Off at first. They may change or go away.",true},
     {View::Wrist,"Wrist",Group::Interface,Icon::Wrist,"What your left hand shows when you look at it.",true},
     {View::Menus,"Menus",Group::Interface,Icon::Interface,"How game menus open, how soon item details show, and the game's messages.",true},
     {View::Labels,"Labels",Group::Interface,Icon::Notes,"Names and health bars in the world.",true},
@@ -735,7 +735,7 @@ inline constexpr Override Overrides[]={
     {.id="haptics.alerts",.page=View::Vibration,.section="Strength",.kind=RowKind::Slider,.label="Low life and mana alerts",
      .help="The low health and mana buzz on the left controller. Feel it works anyway; real alerts also need Interface > Warnings > Low life and mana alert On.",
      .format={.unit="%"},FRAMEVR_NAMES(OffAtZero)},
-    // Experimental: Combat
+    // Experiments: Combat
     {.id="gameplay.swing_power",.page=View::Experimental,.section="Combat",.kind=RowKind::Toggle,.label="Swing power",
      .help="Your hand's speed sets the damage: a slow swipe does half, a normal swing full, a hard one 15% more. Life and mana steal follow. Off: speed doesn't matter."},
     // Wrist: Life and mana
@@ -1721,7 +1721,7 @@ constexpr bool PagesFilled(){
 }
 static_assert(TextsFit(),"labels <= 26 (30), help and hints <= 160, warn <= 56, option names <= 14");
 static_assert(GroupsOk(),"rail groups: each once, its pages in one run of settings pages in rail order, at most 6 pages, Presets + groups + the largest group <= 12 rows");
-static_assert(PagesFilled(),"every settings page but More and Experimental holds at least 3 settings");
+static_assert(PagesFilled(),"every settings page but More and Experiments holds at least 3 settings");
 static_assert(IdsUnique(),"one override per ini id");
 static_assert(PlacesKnown(),"a placed override names a settings page and one of its section titles");
 static_assert(OrderOk(),"overrides in page and section order; at most 8 rows and 3 sections a page; filter switches follow their Filter row");

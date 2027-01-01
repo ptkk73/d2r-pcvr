@@ -1344,7 +1344,7 @@ void LoadSettings() {
     melee::ConfigureSwingRecovery(!classicMelee&&IniB(L"gameplay",L"swing_recovery_damage",true),
                                   std::clamp(IniF(L"gameplay",L"swing_recovery_curve",2),1.f,4.f),
                                   std::clamp(IniF(L"gameplay",L"swing_recovery_grace",100),10.f,100.f)/100.f);
-    // Swing power (swing_power.h, experimental; the switch is VR Settings > Controls > Experimental, swing_power): the
+    // Swing power (swing_power.h, experimental; the switch is VR Settings > Controls > Experiments, swing_power): the
     // hand speeds in m/s and the damage in % at the slow and the hard end; 100% at swing_power_full.
     {
         const framevr::swingpower::Curve d;

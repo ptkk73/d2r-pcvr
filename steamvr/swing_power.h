@@ -7,7 +7,7 @@
 // longer earns full hits. The hand and not the blade's tip: a long weapon's tip is fast from a turn of the wrist alone,
 // a dagger's never is. The speed is the fastest the hand moved in the swing just before the contact
 // (melee_contact.h Sweep::handSpeed). A damage share like weapon heft's, multiplied into the same scaling; life and
-// mana steal follow it. [gameplay] swing_power (VR Settings > Controls > Experimental), off by default: then every
+// mana steal follow it. [gameplay] swing_power (VR Settings > Controls > Experiments), off by default: then every
 // swing's power is 1 and nothing changes.
 namespace framevr::swingpower {
 // The least and the most a swing's power may be, whatever the ini or another player's game says.

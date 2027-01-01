@@ -329,7 +329,7 @@ int main(int argc,char** argv){
         const std::vector<Want> rail={
             {content::Group::Gameplay,"Gameplay",{"Combat","Targeting","Shield","Monsters","Physics","Voice"}},
             {content::Group::Comfort,"Comfort",{"Moving","Body"}},
-            {content::Group::Controls,"Controls",{"Hands","Vibration","Experimental"}},
+            {content::Group::Controls,"Controls",{"Hands","Vibration","Experiments"}},
             {content::Group::Interface,"Interface",{"Wrist","Menus","Labels","Beams","Outlines","Warnings"}},
             {content::Group::Graphics,"Graphics",{"Performance","Frames","Optimization","Environment","Effects","Diagnostics"}}};
         Check(std::size(content::GroupTable)==rail.size(),"five groups");
