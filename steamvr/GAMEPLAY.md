@@ -555,8 +555,10 @@ when you stop looking at it**, since nothing can be hit while a menu is open: af
 elsewhere, wherever your hand is, or at once, with a buzz in both controllers, when you swing your weapon or hit
 something with it meanwhile. That first swing strikes too: while you look elsewhere the main hand's melee weapon
 works under the open menu. A bow, a throw or a spell from a trigger works once the menu has closed. Looking
-elsewhere means the menu's middle 30 degrees or more off the way your head points; look at it and neither closes
-it. Nor while an item is on the cursor or being dragged, and a trigger pull on the menu starts the 2 seconds over
+at the menu means the whole of it: the art, tooltips past its foot, the life and mana orbs above it and the
+durability figure beside them. The 2 seconds run once your head points 12 degrees or more past its nearest edge, a
+swing counts from 5 degrees; look at it and neither closes it. Nor while an item is on the cursor or being dragged, and a trigger pull on the menu starts the 2 seconds over.
+The skill tree and its skill list never close by the 2 seconds, only by the swing or hit
 (log: `Frame leather: a while without looking at the menu - closing it`, or `a swing without ...`). **Walking and
 turning carry on** as the menu opens or closes: no need to let go of the stick. Below the menu's hint row sits a
 small stone **Advanced Stats** button (three gold bars), the same one the room
@@ -628,7 +630,7 @@ leather_menu_width=0.57  ; the menu across, metres (0.30 to 0.90); the hide is s
 leather_tilt=0      ; degrees leaned back toward you from the quest log's angle (-45 to 60)
 leather_world=1     ; 0: the old black backdrop behind the leather (if the eyes disagree)
 leather_backdrop=0  ; 1: keep the game's translucent dim under the menu on the hide
-leather_auto_close=2  ; seconds of not looking at the menu until it closes itself (0.5 to 10); 0: never, swings included
+leather_auto_close=2  ; seconds of not looking at the menu until it closes itself, the skill tree apart (0.5 to 10); 0: never, swings included
 ```
 
 The log notes `Frame leather: the game's hide, ...` (or `... the painted
