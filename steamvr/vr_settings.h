@@ -401,7 +401,7 @@ inline constexpr std::array<Definition,Count> Definitions{{
     // Graphics > Effects (leech_wisps.h).
     {"Life and mana leech","A soft glow passes from the monster through your weapon into you when a hit gives you life or mana",L"gameplay",L"leech_wisps",1,0,1,1},
     // By turns each eye's interface kept in place instead of copied again; Both eyes the sky keeps off it by its own layer.
-    {"Interface optimization","Less work to keep labels and text over the picture and the sky",L"render",L"interface_optimization",0,0,1,1},
+    {"Faster sky and labels","Both eyes: less work for the outdoor sky. One by turns: one copy of the labels fewer",L"render",L"interface_optimization",0,0,1,1},
     // Swing power (swing_power.h; ptkk73 2026-12-30: "weak slice is half the dmg but hard slice even +15%"): the hand's
     // speed decides how hard a landed swing hits, and what it steals. Experimental, off by default: on the test page.
     {"Swing power", "Slow swings do half damage, hard swings 15% more", L"gameplay",L"swing_power",0,0,1,1},
