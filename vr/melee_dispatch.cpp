@@ -1,9 +1,12 @@
 #include "melee_dispatch.h"
+#include "../steamvr/swing_power.h"
 #include <D2RLPlugin/context.h>
 #include <D2RLPlugin/network.h>
 #include <D2RLPlugin/threads.h>
 #include <windows.h>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <mutex>
 
 namespace meleedispatch { namespace {
@@ -11,8 +14,13 @@ namespace nw=D2RL::Network;
 namespace wire=framevr::melee::dispatch;
 using wire::Contact;
 constexpr uint16_t Hello=1,Ack=2,Data=3,ContactFelt=4; // additive feedback; attack wire remains unchanged
+// Swing power (swing_power.h, off by default): a swing's hand speed and damage multiplier, sent just before its Data and
+// only while the sender has it on. The attack's own message stays as it was, so a host without this message (it ignores
+// ids it does not know) still lands the swing, at the damage it always did.
+constexpr uint16_t SwingPower=5;constexpr uint32_t SwingPowerSize=24;
 constexpr uint64_t Fresh=250,Lease=1500;
-struct Peer {nw::PeerHandle id=0;uint64_t sender=0,sequence=0;uint32_t hero=0;};
+struct Peer {nw::PeerHandle id=0;uint64_t sender=0,sequence=0;uint32_t hero=0;
+    uint64_t powerSequence=0;float power=1,handSpeed=0;};   // the SwingPower that came for the Data of that sequence
 enum class Kind {HelloSend,HelloReceive,AckSend,ContactSend,ContactReceive};
 struct Job {
     uint64_t ticket=0,session=0,at=0,nonce=0,sender=0;
@@ -79,7 +87,13 @@ void __cdecl SendJob(const D2RL::PluginContext*,void* data)noexcept {
     Job j;if(!Take(uint64_t(uintptr_t(data)),j))return;
     if(j.kind==Kind::ContactSend){
         {std::lock_guard lock(mutex);if(dead||session!=j.session||GetTickCount64()>readyUntil)return;}
-        wire::Bytes bytes;if(wire::Encode(j.contact,bytes))net->sendToHost(ctx,channel,Data,bytes.data(),uint32_t(bytes.size()));
+        wire::Bytes bytes;const bool encoded=wire::Encode(j.contact,bytes);
+        if(encoded&&j.contact.sample.swingPower){
+            uint8_t extra[SwingPowerSize];Put64(extra,j.contact.session);Put64(extra+8,j.contact.sequence);
+            Put64(extra+16,uint64_t(std::bit_cast<uint32_t>(j.contact.sweep.power))|(uint64_t(std::bit_cast<uint32_t>(j.contact.sweep.handSpeed))<<32));
+            net->sendToHost(ctx,channel,SwingPower,extra,sizeof extra);
+        }
+        if(encoded)net->sendToHost(ctx,channel,Data,bytes.data(),uint32_t(bytes.size()));
         return;
     }
     uint8_t bytes[16];Put64(bytes,j.sender);Put64(bytes+8,j.nonce);
@@ -122,9 +136,23 @@ void __cdecl Host(const D2RL::PluginContext*,nw::ChannelHandle ch,nw::PeerHandle
         if(size!=16)return;const auto* b=static_cast<const uint8_t*>(data);
         j.sender=Get64(b);j.nonce=Get64(b+8);if(!j.sender||!j.nonce)return;j.kind=Kind::HelloReceive;
     }else if(id==Data){if(!wire::Decode(data,size,j.contact))return;j.kind=Kind::ContactReceive;}
+    else if(id==SwingPower){
+        if(size!=SwingPowerSize)return;const auto* b=static_cast<const uint8_t*>(data);
+        const auto sender=Get64(b),sequence=Get64(b+8),both=Get64(b+16);
+        const float power=std::bit_cast<float>(uint32_t(both)),handSpeed=std::bit_cast<float>(uint32_t(both>>32));
+        if(!sequence||!std::isfinite(power)||!std::isfinite(handSpeed)||handSpeed<0)return;
+        std::lock_guard lock(mutex);if(dead||ch!=channel||!session)return;
+        if(auto* p=FindPeer(peer);p&&p->sender==sender){p->powerSequence=sequence;p->power=framevr::swingpower::Bounded(power);p->handSpeed=handSpeed;}
+        return;
+    }
     else return;
     uint64_t ticket=0;
-    {std::lock_guard lock(mutex);if(dead||ch!=channel||!session)return;ticket=Queue(j);}
+    {std::lock_guard lock(mutex);if(dead||ch!=channel||!session)return;
+     if(j.kind==Kind::ContactReceive)
+         if(const auto* p=FindPeer(peer);p&&p->sender==j.contact.session&&p->powerSequence==j.contact.sequence) {
+             j.contact.sample.swingPower=true;j.contact.sweep.power=p->power;j.contact.sweep.handSpeed=p->handSpeed;
+         }
+     ticket=Queue(j);}
     Post(ticket,true);
 }
 void __cdecl Client(const D2RL::PluginContext*,nw::ChannelHandle ch,uint16_t id,const void* data,uint32_t size,void*)noexcept {

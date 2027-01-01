@@ -52,6 +52,9 @@ void StrikeHand(int hand);
 // Game thread (melee.cpp), around one physical swing's native attack: that
 // stroke's recovery damage factor (0..1, Unleashed). Returns the previous value.
 float SwingRecovery(float factor);
+// Game thread (melee.cpp), around the same attack: the swing power (steamvr/swing_power.h) already in that factor,
+// which its life and mana steal is scaled by too; 1 = the game's own steal. Returns the previous value.
+float SwingPower(float power);
 // Whether that swing's contact is its stroke's first creature (the weapon wears with it
 // only; Unleashed). Returns the previous value, to restore after the attack.
 bool SwingFirst(bool first);

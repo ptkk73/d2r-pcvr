@@ -83,6 +83,8 @@ struct Sample {
     // Hit reactions (hit_reactions.h): how heavy this hand's weapon swings (weapon_heft.h Weight, 0..1), whatever
     // Weapon heft is set to, and the reactions switched on (hitreact::Wanted bits; 0 = off).
     float weight=0;uint8_t reactions=0;
+    // Swing power (swing_power.h, experimental): this hand's speed decides how hard its swings land.
+    bool swingPower=false;
 };
 inline int Lane(const Sample& s){return s.shield?1:s.handIndex==1?2:0;}
 // The renderer may finish posing an older input after a newer XR sample has
@@ -119,7 +121,12 @@ public:
 // travel: the hand's brisk travel in tracking space (m) since this stroke's path began - after a pause,
 // a reversal or a reset - counting only steps at StrokeHandSpeed or faster (weapon_heft.h). A slow drift
 // before a flick, or turning the wrist in place, adds nothing.
-struct Sweep {Blade before{},after{};uint64_t stroke=0;float speed=0;bool thrust=false;float travel=0;};
+// handSpeed: the fastest the hand itself moved in this stroke just before the sweep (m/s, tracking space; HandSpeed).
+// power: the damage multiplier Swing power gives it (swing_power.h; 1 = as ever), set by whoever steps the engine.
+struct Sweep {Blade before{},after{};uint64_t stroke=0;float speed=0;bool thrust=false;float travel=0;float handSpeed=0,power=1;};
+// How far back HandSpeed looks, and the shortest stretch it measures over: one frame's own step carries the tracking's
+// jitter, which at 120 Hz reads as whole metres a second.
+inline constexpr double HandSpeedWindow=.15,HandSpeedSpan=.02;
 inline constexpr float StrokeHandSpeed=1.f;   // m/s at the grip
 // Why the path was restarted (pose resets): a state change (epoch, equipment,
 // skill...), a timing gap, the hand moving or turning too fast for tracking,
@@ -165,6 +172,21 @@ class Engine {
         points=std::min(points+1,unsigned(recent.size()));
     }
     void RestartPath(const Sample& s){next=points=0;handPath=0;Remember(s);}
+    // The hand's fastest speed within the last HandSpeedWindow of this stroke's path.
+    float HandSpeed(double now) const {
+        const auto at=[&](unsigned back)->const Point&{return recent[(next+recent.size()-1-back)%recent.size()];};
+        float best=0;
+        for(unsigned end=0;end+1<points&&now-at(end).time<=HandSpeedWindow;++end)
+            for(unsigned start=end+1;start<points;++start) {
+                const double span=at(end).time-at(start).time;
+                if(span<HandSpeedSpan-1e-4)continue;
+                best=std::max(best,Length(at(end).hand.p-at(start).hand.p)/float(span));break;
+            }
+        // A path only just begun (a reversal): all there is of it.
+        if(best==0&&points>1)
+            if(const double span=at(0).time-at(points-1).time;span>0)best=Length(at(0).hand.p-at(points-1).hand.p)/float(span);
+        return best;
+    }
     static float SwingAngle(const Pose& before,const Blade& beforeBlade,const Sample& after) {
         const float handAngle=gameplay::RotationDistance(before.q,after.hand.q);
         // Reorienting a guard must not power a bash. Count tracked hand travel,
@@ -298,7 +320,7 @@ public:
         // Motion history arms a stroke; it must not retroactively
         // damage something brushed during the earlier low-energy approach.
         // Keep the latest swept segment so a fast between-frame hit survives.
-        out={was.blade,in.blade,stroke,thrust?thrustSpeed:speed,thrust,handPath};return true;
+        out={was.blade,in.blade,stroke,thrust?thrustSpeed:speed,thrust,handPath,HandSpeed(in.time)};return true;
     }
 };
 class HitSet {

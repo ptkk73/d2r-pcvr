@@ -8928,6 +8928,7 @@ void Input() {
         sample.reactions=uint8_t((gestureSettings[settings::HitStagger]>.5f?hitreact::Stagger:0)|
                                  (gestureSettings[settings::HitKnockback]>.5f?hitreact::Knockback:0));
         sample.weight=heftNeed(0,true);
+        sample.swingPower=gestureSettings[settings::SwingPower]>.5f;   // swing_power.h; VR Settings > Controls > Experimental, off by default
         propWeaponWeight[0]=sample.weight;   // the props' world: this hand's striking mass (prop_heft.h)
         // Melee-skill contact adapter: each hand's strikes carry its own trigger
         // skill when that is a confirmed strike skill (strike_skills.h). The
@@ -8951,7 +8952,7 @@ void Input() {
         strike(1);
         if(bowBash)sample.strikeSkill=-1;   // a bow's swing never casts
         offhandPoses.Push(s.sampleStamp,sample);
-        sample.weapons={};sample.claws=false;sample.strikeSkill=-1;sample.bowBash=false;sample.heft=0;sample.weight=0;sample.reactions=0;
+        sample.weapons={};sample.claws=false;sample.strikeSkill=-1;sample.bowBash=false;sample.heft=0;sample.weight=0;sample.reactions=0;sample.swingPower=false;
         sample.hand=motionInput.hand[1];sample.shield=true;sample.active=motionInput.active&&motionOutput.shieldContact;
         sample.skillSlot=shieldSlot;sample.skillOwner=shieldSkill.owner;sample.skillContext=motionInput.skillContext;
         shieldPoses.Push(s.sampleStamp,sample);

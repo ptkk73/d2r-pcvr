@@ -260,6 +260,10 @@ about 40 cm of hand travel, a two-handed sword 32, a crystal sword 16 and a long
 sword 12; faster weapons need less. Daggers, claws, wands, orbs, thrown weapons and
 fists hit fully with a flick. Turning the wrist or drifting the hand slowly does
 not count. Each hit is still one game attack, and the weapon never lags your hand.
+**Controls > Experimental > Swing power** (Off by default, still being tested) makes
+the speed of your hand count: a slow swipe does half damage, a normal swing full
+damage and a hard one 15% more. Life and mana steal follow it. Your attack speed's
+beat works as before.
 **Gameplay > Combat > Weapons collide** (On by default; the right half of Melee
 reach's row) keeps your own items from passing through each other: the weapon
 stops at the shield on your other arm and slides along its face, and two weapons,
