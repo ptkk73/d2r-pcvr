@@ -1,4 +1,5 @@
 #include "gpu_crash_report.h"
+#include "card_log.h"
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <psapi.h>
@@ -521,8 +522,10 @@ void Watch(ID3D12Device* device) {
     g_haveLuid = true;
     FindCardLocked();
     const std::string card = g_cardLine;
+    IDXGIAdapter3* const adapter = g_adapter;   // never let go once found
     ReleaseSRWLockExclusive(&g_statsLock);
     if (g_log && !card.empty()) g_log(("GPU: " + card).c_str());   // every log, the report on or off
+    cardlog::Start(adapter, g_log);   // its memory and clocks every 10 s, the report on or off
     if (!g_on) return;
     if (!g_removed) g_removed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!g_removed) return;

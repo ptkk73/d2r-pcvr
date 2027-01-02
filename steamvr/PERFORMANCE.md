@@ -2754,3 +2754,22 @@ shows until the picture is loaded.
 
 The log names each: `ceiling picture ... loaded`,
 `Frame memory saver: ... freed`.
+
+## The graphics card in the log, January 2
+
+Every 10 seconds, always (`steamvr/card_log.cpp`). Not built or run yet.
+
+```
+Frame graphics card: memory 6.87 of 6.63 GB in use, shared 0.87 GB | clock 1905 MHz of 2100, memory clock 7000 MHz, state P0, clock held down by: none
+```
+
+(The numbers are an example.) For a slowdown of seconds or minutes in which the
+frames wait for the card:
+
+- Memory over its limit before it, and the clock as high as ever: the card was
+  full, and Windows probably moved something it draws from to system memory.
+- The clock far below its usual value: the card slowed itself down, and
+  `clock held down by` gives the driver's reason.
+
+The clocks come from the NVIDIA driver (`nvml.dll`); other cards log
+`clocks not available`.
