@@ -11658,6 +11658,11 @@ bool CollectionCoversStash(){
 // The stash keeps the world behind it (stash_world) like the leather: the game's own
 // black backdrop behind management menus must then be lifted round the stash.
 bool StashMenuWorld(){return !gamestate::DeathMenuOpen()&&stashWorld.load()&&gamestate::StashButtonsShown();}
+// The tabbed menu just opened by the game, the world to stay round it: LeatherMenuWorld says so only from the next
+// headset frame's begin. In between its sky, fog and cave ceiling went out - a black flash overhead in a dungeon.
+bool LeatherMenuOpening(){
+    return leatherOn.load()&&leatherWorld.load()&&gamestate::LeatherMenuOpen()&&!gamestate::JournalOnly();
+}
 void SetCampfireCaption(bool on,const float rect[4],float width,float distance,float rise){
     for(int i=0;i<4;++i)campfireCaptionRect[i].store(rect[i]);
     campfireCaptionWidth.store(width);campfireCaptionDistance.store(distance);campfireCaptionRise.store(rise);campfireCaption.store(on);

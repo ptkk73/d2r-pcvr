@@ -194,6 +194,7 @@ void SetTooltipHole(bool on);
 // The last CopyUi put the Collection page into the UI image (it covers the stash's grid).
 bool CollectionCoversStash();
 bool StashMenuWorld();
+bool LeatherMenuOpening();   // the game has the tabbed menu open and the world is kept round it
 // The campfire's caption: the part of the game's menu band (shares of it: left, top, right, bottom) where the
 // game writes the picked hero's class and words, on a board of its own above the heroes (width, distance
 // ahead and rise over the eyes, metres). on=false: none.

@@ -11933,7 +11933,7 @@ bool WorldMenuBlocksEffects() {
     if(gamestate::CinemaPlaying())return true;
     if(gamestate::DeathMenuOpen()&&framevr::SpatialMenu())return false;
     return framevr::panels::BlockWorldEffects(gamestate::MenuOpen(),framevr::SpatialMenu(),
-        gamestate::OpaqueMenuOpen()&&!framevr::LeatherMenuWorld()&&!framevr::StashMenuWorld());
+        gamestate::OpaqueMenuOpen()&&!framevr::LeatherMenuWorld()&&!framevr::LeatherMenuOpening()&&!framevr::StashMenuWorld());
 #else
     return gamestate::MenuOpen();
 #endif
